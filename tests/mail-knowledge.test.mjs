@@ -102,8 +102,8 @@ test('搜索测试和自动回复试答从已保存的邮箱范围引用同一�
   const library = new MaterialLibrary(knowledge);
   const boxById = {};
   const expected = {
-    north: ['HB+医疗轨道+含售价.md', 'The hospital track has an aluminium core.'],
-    south: ['South rail specification.md', 'The hospital track has a stainless steel core.'],
+    north: ['HB+医疗轨道+含售价.md', 'The ZX-01 hospital track has an aluminium core.'],
+    south: ['South rail specification.md', 'The ZX-01 hospital track has a stainless steel core.'],
   };
   for (const [id, [file, value]] of Object.entries(expected)) {
     const { id: productId, documentId } = await library.upload({
@@ -146,13 +146,14 @@ test('搜索测试和自动回复试答从已保存的邮箱范围引用同一�
       });
     },
   };
-  const ask = (id, withSettings) =>
+  const ask = (id, withSettings, query) =>
     handleOutreach({
       request: { method: 'POST' },
       url: new URL('https://example.test/api/v1/outreach/mailboxes/' + id + '/preview'),
       service,
       readJson: async () => ({
         question: 'Can you tell me what alloy you use?',
+        ...query,
         ...(withSettings && { settings: settings(boxById[id]) }),
       }),
       draftModel,
@@ -165,6 +166,15 @@ test('搜索测试和自动回复试答从已保存的邮箱范围引用同一�
       [expectation],
     );
     assert.deepEqual(search.sources, reply.sources);
+    const withSubject = await ask(id, false, {
+      question: 'What material is it made of?',
+      subject: 'ZX-01',
+    });
+    assert.deepEqual(
+      withSubject.sources.map((source) => [source.file, source.value]),
+      [expectation],
+    );
   }
   assert.deepEqual((await ask('empty', false)).sources, []);
+  assert.deepEqual((await ask('empty', true)).sources, []);
 });

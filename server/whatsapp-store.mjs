@@ -336,9 +336,10 @@ export class WhatsAppStore {
       throw whatsappError(409, '此号码尚未指定为自动回复试点');
     const prompt = input.instruction === null ? null : text(input.instruction, 4000, true);
     return this.atomic(() => {
-      const project = this.project(projectId);
-      if (projectId !== null && (!Number.isSafeInteger(projectId) || !project))
+      if (projectId !== null && !Number.isSafeInteger(projectId))
         throw whatsappError(400, '请选择有效的项目');
+      const project = this.project(projectId);
+      if (projectId !== null && !project) throw whatsappError(400, '请选择有效的项目');
       const row = this.number(id);
       if (row.version !== input.version) throw whatsappError(409, '号码配置已更新，请重新读取');
       if (input.materialIds != null && !validReplyFileIds(input.materialIds))

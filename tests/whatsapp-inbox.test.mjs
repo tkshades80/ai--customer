@@ -1025,6 +1025,15 @@ test('管理员可删除未绑号码的 WhatsApp 项目，保留绑定项目和�
     f.request(social + 'projects/' + project.id + '/delete', { user, body: { version } });
   assert.equal((await remove(unused, 'helper')).status, 403);
   assert.equal((await remove(retained)).status, 409);
+  const [settings] = await f.inboxes();
+  assert.equal(
+    (
+      await f.request(social + 'inboxes/' + number.id, {
+        body: { ...settings, projectId: { id: retained.id } },
+      })
+    ).status,
+    400,
+  );
   assert.equal((await remove(unused, 'owner', unused.version + 1)).status, 409);
   assert.equal((await remove(unused)).status, 200);
   const after = await f.api('workspace?settings=1');
@@ -1042,4 +1051,19 @@ test('管理员可删除未绑号码的 WhatsApp 项目，保留绑定项目和�
     (await f.api('workspace?settings=1', { user: 'helper' })).projects.map(({ id }) => id).sort(),
     [retained.id, following.id].sort(),
   );
+  await f.saveNumber(number.id, { projectId: following.id });
+  assert.equal((await remove(retained)).status, 200);
+  const surviving = await f.api('workspace?settings=1');
+  assert.deepEqual(surviving.projects, [following]);
+  assert.equal(surviving.inboxes.find((item) => item.id === number.id).projectId, following.id);
+  assert.deepEqual((await f.threads('', 'helper'))[0].messages, before.messages);
+  const db = new DatabaseSync(join(f.path, 'outreach.sqlite'));
+  try {
+    assert.equal(
+      db.prepare('SELECT 1 FROM wa_members WHERE project IN (?,?)').get(unused.id, retained.id),
+      undefined,
+    );
+  } finally {
+    db.close();
+  }
 });

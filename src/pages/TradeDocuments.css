@@ -1,6 +1,7 @@
 .trade-page {
   width: min(100%, 1260px);
   margin-inline: auto;
+  container-type: inline-size;
 }
 .trade-editor {
   display: grid;
@@ -10,9 +11,6 @@
 .trade-editor form {
   display: grid;
   gap: 16px;
-}
-.trade-page {
-  container-type: inline-size;
 }
 .trade-live-preview {
   min-width: 0;

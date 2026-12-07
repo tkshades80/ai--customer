@@ -363,7 +363,9 @@ export async function handleOutreach({
         return { sources: answer.sources, reason: answer.reason };
       if (!draftModel?.generate || !draftModel.name)
         return { sources: [], reason: '未直接匹配到片段。配置邮件草稿模型后可进一步检索。' };
-      const result = await composeMailDraft(service, basis, draftModel);
+      const result = await composeMailDraft(service, basis, draftModel, {
+        includeAttachments: false,
+      });
       return { sources: result.sources, reason: result.sources.length ? '' : answer.reason };
     }
     if (!action && method === 'PUT') {
