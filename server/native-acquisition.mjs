@@ -42,7 +42,11 @@ import {
 } from './acquisition-subject-discovery.mjs';
 import { createAcquisitionProof } from './acquisition-proof.mjs';
 import { createAcquisitionEvidencePlan } from './acquisition-evidence-plan.mjs';
-import { addModelTokens, createResearchProviders } from './research-providers.mjs';
+import {
+  addModelTokens,
+  createResearchProviders,
+  webQuotaExhausted,
+} from './research-providers.mjs';
 import { canonicalJson, researchCacheKey } from './research-reuse.mjs';
 import {
   acquisitionIdentityVersion,
@@ -455,6 +459,7 @@ const paidRequestSummaries = (op) =>
       id,
       kind,
       provider,
+      connection_id,
       status,
       started_at,
       usage,
@@ -466,6 +471,7 @@ const paidRequestSummaries = (op) =>
       id,
       kind,
       provider,
+      ...(connection_id ? { connection_id } : {}),
       status,
       started_at,
       duration_ms,
@@ -506,6 +512,7 @@ export class NativeAcquisition {
         : null;
     this.admissionVersion = admissionVersion;
     this.requestHeaders = new Map();
+    this.webExhaustedUntil = new Map();
     this.providers =
       providers ||
       createResearchProviders({
@@ -842,23 +849,28 @@ export class NativeAcquisition {
         : service.search(request);
     let data;
     try {
-      try {
-        data = await send(provider);
-      } catch (error) {
-        const quotaRejected = error.paidRequest
-          ? error.paidRequest.status === 'failed' && error.paidRequest.http_status === 402
-          : error.upstreamStatus === 402;
-        if (!useAnySearch || web.provider !== 'deepseek' || !quotaRejected) throw error;
-        // An earlier unknown request may reconcile after the fallback also ran out.
-        // Replay its saved response if present, but do not buy a new fallback request.
-        if (
-          exhaustedProviders.has(web.provider) &&
-          !Object.values(op?.paid_requests || {}).some((entry) => entry.provider === web.provider)
-        )
-          throw error;
-        provider = web;
-        data = await send(provider);
-      }
+      if (this.providers.webConnections?.some(({ connectionId }) => connectionId)) {
+        ({ response: data, provider } = await this.webRequest(op, 'search', request, {
+          exhausted: exhaustedProviders,
+        }));
+      } else
+        try {
+          data = await send(provider);
+        } catch (error) {
+          const quotaRejected = error.paidRequest
+            ? error.paidRequest.status === 'failed' && error.paidRequest.http_status === 402
+            : error.upstreamStatus === 402;
+          if (!useAnySearch || web.provider !== 'deepseek' || !quotaRejected) throw error;
+          // An earlier unknown request may reconcile after the fallback also ran out.
+          // Replay its saved response if present, but do not buy a new fallback request.
+          if (
+            exhaustedProviders.has(web.provider) &&
+            !Object.values(op?.paid_requests || {}).some((entry) => entry.provider === web.provider)
+          )
+            throw error;
+          provider = web;
+          data = await send(provider);
+        }
     } catch (error) {
       if (op && error.paidRequest) error.paidRequests = paidRequestSummaries(op);
       throw error;
@@ -1627,6 +1639,10 @@ export class NativeAcquisition {
     }
     const extractSelected = async (selected, depth, reason) => {
       check();
+      if (op && selected.length > 1 && this.webExtractionNeedsSingleUrl()) {
+        for (const url of selected) await extractSelected([url], depth, reason);
+        return;
+      }
       for (const url of selected) attempted[depth].add(url);
       if (unified && !this.store.canPersistPageBodies()) return;
       let extracted;
@@ -1639,21 +1655,15 @@ export class NativeAcquisition {
           format: 'markdown',
         };
         if (op) {
-          extracted = await this.paidRequest(
-            op,
-            'web_extract',
-            this.providers.web,
-            request,
-            null,
-            (id) => {
+          ({ response: extracted } = await this.webRequest(op, 'extract', request, {
+            onSend: (id) => {
               requestId = id;
-              return this.providers.web.extract(request, { requestId: id });
             },
-            { urls: selected, extract_depth: depth, reason },
-          );
+            source: { urls: selected, extract_depth: depth, reason },
+          }));
         } else {
           webUsage.start();
-          extracted = await this.providers.web.extract(request);
+          ({ response: extracted } = await this.webRequest(null, 'extract', request));
           webUsage.observe(extracted);
         }
       } catch (error) {
@@ -1860,9 +1870,7 @@ export class NativeAcquisition {
       ).find((level) => recoverable.some((url) => !attempted[level].has(url)));
       if (!depth) break;
       const selected = recoverable.filter((url) => !attempted[depth].has(url));
-      if (op && this.providers.web.provider === 'deepseek') {
-        for (const url of selected) await extractSelected([url], depth, 'missing_page_body');
-      } else await extractSelected(selected, depth, 'missing_page_body');
+      await extractSelected(selected, depth, 'missing_page_body');
       await readPlanned();
     }
     check();
@@ -1951,11 +1959,7 @@ export class NativeAcquisition {
       const request = { query, search_depth: 'advanced', max_results: 8 };
       let response;
       try {
-        response = op
-          ? await this.paidRequest(op, 'web_search', web, request, null, (id) =>
-              web.search(request, { requestId: id }),
-            )
-          : await web.search(request);
+        ({ response } = await this.webRequest(op, 'search', request));
       } catch (error) {
         if (evidencePlan && recoverySignal(error)) throw error;
         check();
@@ -2436,17 +2440,12 @@ export class NativeAcquisition {
             qualify: (url, evidence) =>
               !configuredPlatformMatch(url, platformFilters, true) &&
               companyWebsiteSourceUrl(url, evidence),
-            search: (query) => {
+            search: async (query) => {
               const request = { query, search_depth: 'basic', max_results: 6 };
-              return this.paidRequest(
-                op,
-                'web_search',
-                this.providers.web,
-                request,
-                null,
-                (requestId) => this.providers.web.search(request, { requestId }),
-                { query, search_depth: 'basic', reason: 'resolve_operating_subject' },
-              );
+              const { response } = await this.webRequest(op, 'search', request, {
+                source: { query, search_depth: 'basic', reason: 'resolve_operating_subject' },
+              });
+              return response;
             },
           }));
         op.subject_resolution = resolution;
@@ -3540,9 +3539,7 @@ export class NativeAcquisition {
       return snapshot.snapshot_id;
     };
     try {
-      const search = await this.paidRequest(op, 'web_search', web, keyword, null, (id) =>
-        web.search(keyword, { requestId: id }),
-      );
+      const { response: search } = await this.webRequest(op, 'search', keyword);
       const links = [
         ...new Set((search.results || []).map(({ url }) => websiteUrl(url)?.href).filter(Boolean)),
       ]
@@ -3567,88 +3564,174 @@ export class NativeAcquisition {
         })
         .slice(0, 3);
       if (!links.length) return null;
-      const request = { urls: links, extract_depth: 'advanced', format: 'markdown' };
-      let extractId;
-      const extracted = await this.paidRequest(
-        op,
-        'web_extract',
-        web,
-        request,
-        null,
-        (id) => {
-          extractId = id;
-          return web.extract(request, { requestId: id });
-        },
-        { urls: links, extract_depth: 'advanced', reason: 'regional_operator' },
-      );
-      for (const page of extracted.results || []) {
-        const source = websiteUrl(page.url)?.href;
-        const content = page.raw_content || page.content;
-        if (!links.includes(source) || typeof content !== 'string') continue;
-        const statement = regionalParentStatement(
-          researchPageText(content, content.length),
-          archived.name,
-        );
-        if (!statement) continue;
-        const registry =
-          'https://find-and-update.company-information.service.gov.uk/company/' + statement.number;
-        const response = await this.readPage(new URL(registry), AbortSignal.timeout(8000));
-        if (
-          !response.html ||
-          response.http_status >= 400 ||
-          response.redirect ||
-          response.verification_required
-        )
-          continue;
-        const registryText = researchPageText(response.html || '', (response.html || '').length);
-        const lines = registryText.split('\n');
-        const registryQuote = new RegExp('Company number\\s+' + statement.number + '\\b', 'i').exec(
-          registryText,
-        )?.[0];
-        if (
-          !lines.some((line) => subjectName(line) === subjectName(statement.legal_name)) ||
-          !registryQuote ||
-          !/Company status\s+Active\b/i.test(registryText)
-        )
-          continue;
-        const snapshot_id = record(source, content, 'external', extractId);
-        const registry_snapshot_id = record(registry, response.html, 'node');
-        if (!snapshot_id || !registry_snapshot_id) return null;
-        const { parent, legal_name, number, quote, operating_quote } = statement;
-        return {
-          record_id: archived.id,
-          website: archived.website,
-          archived_name: archived.name,
-          parent,
-          legal_name,
-          operating_quote,
-          registration: {
-            key: 'gb-company:' + number,
-            kind: 'identifier',
-            evidence: {
-              field: 'legal_company_name',
-              value: legal_name,
-              quote,
-              source_url: source,
-              snapshot_id,
-            },
-            registry_evidence: {
-              source_url: registry,
-              snapshot_id: registry_snapshot_id,
-              quote: registryQuote,
-            },
+      const batches =
+        this.providers.webConnections?.some(({ connectionId }) => connectionId) &&
+        this.webExtractionNeedsSingleUrl()
+          ? links.map((url) => [url])
+          : [links];
+      for (const urls of batches) {
+        const request = { urls, extract_depth: 'advanced', format: 'markdown' };
+        let extractId;
+        const { response: extracted } = await this.webRequest(op, 'extract', request, {
+          onSend: (id) => {
+            extractId = id;
           },
-        };
+          source: { urls, extract_depth: 'advanced', reason: 'regional_operator' },
+        });
+        for (const page of extracted.results || []) {
+          const source = websiteUrl(page.url)?.href;
+          const content = page.raw_content || page.content;
+          if (!links.includes(source) || typeof content !== 'string') continue;
+          const statement = regionalParentStatement(
+            researchPageText(content, content.length),
+            archived.name,
+          );
+          if (!statement) continue;
+          const registry =
+            'https://find-and-update.company-information.service.gov.uk/company/' +
+            statement.number;
+          const response = await this.readPage(new URL(registry), AbortSignal.timeout(8000));
+          if (
+            !response.html ||
+            response.http_status >= 400 ||
+            response.redirect ||
+            response.verification_required
+          )
+            continue;
+          const registryText = researchPageText(response.html || '', (response.html || '').length);
+          const lines = registryText.split('\n');
+          const registryQuote = new RegExp(
+            'Company number\\s+' + statement.number + '\\b',
+            'i',
+          ).exec(registryText)?.[0];
+          if (
+            !lines.some((line) => subjectName(line) === subjectName(statement.legal_name)) ||
+            !registryQuote ||
+            !/Company status\s+Active\b/i.test(registryText)
+          )
+            continue;
+          const snapshot_id = record(source, content, 'external', extractId);
+          const registry_snapshot_id = record(registry, response.html, 'node');
+          if (!snapshot_id || !registry_snapshot_id) return null;
+          const { parent, legal_name, number, quote, operating_quote } = statement;
+          return {
+            record_id: archived.id,
+            website: archived.website,
+            archived_name: archived.name,
+            parent,
+            legal_name,
+            operating_quote,
+            registration: {
+              key: 'gb-company:' + number,
+              kind: 'identifier',
+              evidence: {
+                field: 'legal_company_name',
+                value: legal_name,
+                quote,
+                source_url: source,
+                snapshot_id,
+              },
+              registry_evidence: {
+                source_url: registry,
+                snapshot_id: registry_snapshot_id,
+                quote: registryQuote,
+              },
+            },
+          };
+        }
       }
     } catch {
       // A registry outage leaves the existing archive conflict in place.
     }
     return null;
   }
+  webExtractionNeedsSingleUrl() {
+    return (this.providers.webConnections || [this.providers.web]).some(
+      ({ provider }) => provider === 'deepseek',
+    );
+  }
+  requestFingerprint(request) {
+    return createHash('sha256').update(JSON.stringify(request)).digest('hex');
+  }
+  paidRequestKey(op, kind, provider, request) {
+    return this.requestFingerprint([
+      op.id,
+      op.scope,
+      kind,
+      provider.connectionId ? ['connection', provider.connectionId] : provider.provider,
+      request,
+    ]);
+  }
+  async webRequest(op, method, request, { source, onSend, exhausted } = {}) {
+    const kind = 'web_' + method;
+    const connections = this.providers.webConnections?.length
+      ? this.providers.webConnections
+      : [this.providers.web];
+    const prior = op?.paid_requests || {};
+    const submitted = (provider) => op && prior[this.paidRequestKey(op, kind, provider, request)];
+    const sent = connections.filter(submitted);
+    const fingerprint = this.requestFingerprint(request);
+    const removed = Object.values(prior).find(
+      (entry) =>
+        entry.kind === kind &&
+        entry.request_fingerprint === fingerprint &&
+        ['unknown', 'pending', 'completed'].includes(entry.status) &&
+        !sent.some((provider) => submitted(provider).id === entry.id),
+    );
+    if (removed?.status === 'completed') {
+      this.settlePaidBudget(op, removed, removed.response);
+      onSend?.(removed.id);
+      return { response: removed.response, provider: { provider: removed.provider } };
+    }
+    if (removed)
+      throw Object.assign(paidUnknown(), {
+        paidRequest: paidRequestSummaries(op).find(({ id }) => id === removed.id),
+      });
+    let lastError;
+    const usesPool = connections.some(({ connectionId }) => connectionId);
+    for (const provider of [...sent, ...connections.filter((entry) => !submitted(entry))]) {
+      const identity = provider.connectionId || provider.provider;
+      if (
+        !sent.includes(provider) &&
+        (exhausted?.has(identity) || this.webExhaustedUntil.get(identity) > Date.now())
+      )
+        continue;
+      try {
+        if (submitted(provider)?.status === 'completed') onSend?.(submitted(provider).id);
+        const response = op
+          ? await this.paidRequest(
+              op,
+              kind,
+              provider,
+              request,
+              null,
+              (id) => {
+                onSend?.(id);
+                return provider[method](request, { requestId: id });
+              },
+              source,
+            )
+          : await provider[method](request);
+        return { response, provider };
+      } catch (error) {
+        const status = error.paidRequest?.http_status || error.upstreamStatus;
+        if (!usesPool || (error.paidRequest && error.paidRequest.status !== 'failed')) throw error;
+        const spent = webQuotaExhausted(provider.provider, status);
+        if (!spent && status !== 429) throw error;
+        if (spent && !sent.includes(provider))
+          this.webExhaustedUntil.set(identity, Date.now() + 5 * 60_000);
+        lastError = error;
+      }
+    }
+    if ((lastError?.paidRequest?.http_status || lastError?.upstreamStatus) === 429) throw lastError;
+    throw Object.assign(lastError || new Error('已配置的搜索连接额度均已用尽'), {
+      code: 'WEB_SEARCH_QUOTA_EXHAUSTED',
+      status: 503,
+      message: '已配置的搜索连接额度均已用尽',
+    });
+  }
   async paidRequest(op, kind, provider, request, onDispatch, send, source) {
-    const key = createHash('sha256')
-      .update(JSON.stringify([op.id, op.scope, kind, provider.provider, request]))
-      .digest('hex');
+    const key = this.paidRequestKey(op, kind, provider, request);
     const gate = this.operationResourceGate(op);
     const lane = kind.startsWith('model_') ? 'modelCalls' : 'webCredits';
     const planned =
@@ -3673,6 +3756,12 @@ export class NativeAcquisition {
       id: key,
       kind,
       provider: provider.provider,
+      ...(kind.startsWith('web_')
+        ? {
+            ...(provider.connectionId ? { connection_id: provider.connectionId } : {}),
+            request_fingerprint: this.requestFingerprint(request),
+          }
+        : {}),
       status: 'pending',
       started_at: new Date().toISOString(),
       ...(source ? { source } : {}),
@@ -3714,6 +3803,9 @@ export class NativeAcquisition {
       entry.upstream_request_id ??= error.upstreamRequestId;
       entry.error_category =
         error.category ||
+        (kind.startsWith('web_') && webQuotaExhausted(provider.provider, entry.http_status)
+          ? 'insufficient_balance'
+          : undefined) ||
         {
           402: 'insufficient_balance',
           408: 'timeout',
@@ -3724,6 +3816,12 @@ export class NativeAcquisition {
           : knownFailure
             ? 'http_rejection'
             : 'response_unknown');
+      if (
+        lane === 'webCredits' &&
+        knownFailure &&
+        (webQuotaExhausted(provider.provider, entry.http_status) || entry.http_status === 429)
+      )
+        gate?.release(lane, key);
       this.store.save(op);
       const summary = paidRequestSummaries(op).find(({ id }) => id === key);
       console.warn('获客供应商请求', JSON.stringify({ operation_id: op.id, ...summary }));
@@ -3862,11 +3960,8 @@ export class NativeAcquisition {
   async reconcilePaidRequests(op, { deferExternal = false } = {}) {
     for (const entry of Object.values(op.paid_requests || {})) {
       if (!['pending', 'unknown'].includes(entry.status)) continue;
-      if (
-        entry.kind === 'web_search' &&
-        ['anysearch', 'deepseek'].includes(entry.provider) &&
-        entry.http_status === 402
-      ) {
+      if (entry.kind.startsWith('web_') && webQuotaExhausted(entry.provider, entry.http_status)) {
+        this.operationResourceGate(op)?.release('webCredits', entry.id);
         entry.status = 'failed';
         entry.error_category = 'insufficient_balance';
         this.store.save(op);
@@ -3876,7 +3971,13 @@ export class NativeAcquisition {
         ? this.providers.model
         : entry.provider === 'anysearch'
           ? this.providers.anySearch
-          : this.providers.web;
+          : entry.connection_id
+            ? this.providers.webConnections?.find(
+                ({ connectionId }) => connectionId === entry.connection_id,
+              )
+            : this.providers.webConnections?.find(
+                ({ provider, connectionId }) => provider === entry.provider && !connectionId,
+              ) || this.providers.web;
       if (entry.provider !== service?.provider) {
         if (deferExternal && entry.kind === 'web_extract') continue;
         return false;

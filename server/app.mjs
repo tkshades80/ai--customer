@@ -834,6 +834,7 @@ export function createApp({
             // Material parsing keeps one key for the entire request, including remote file cleanup.
             // Product-document settings retain their existing in-flight extraction guard.
             const independent =
+              body?.webSearchConnections === undefined &&
               keys.length > 0 &&
               keys.every(
                 (key) =>

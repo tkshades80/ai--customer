@@ -5,6 +5,7 @@ import type {
   AcquisitionSchedule,
   ScheduleTiming,
   ConnectionSettings,
+  WebSearchConnectionInput,
   ProductSelection,
   DiscoveryQuery,
   WebsiteCollectionAttempt,
@@ -311,10 +312,14 @@ async function connectionsRequest(init?: RequestInit): Promise<ConnectionSetting
 }
 export const connectionsApi = {
   get: () => connectionsRequest(),
-  save: (values: Record<string, string>, clear: string[]) =>
+  save: (
+    values: Record<string, string>,
+    clear: string[],
+    webSearchConnections?: WebSearchConnectionInput[],
+  ) =>
     connectionsRequest({
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ values, clear }),
+      body: JSON.stringify({ values, clear, webSearchConnections }),
     }),
 };

@@ -2,6 +2,12 @@ export const nativeRequirements = ['TAVILY_API_KEY', 'DEEPSEEK_API_KEY'];
 
 const configured = (value) => typeof value === 'string' && Boolean(value.trim());
 const configError = (message) => Object.assign(new Error(message), { status: 503 });
+export const maxWebSearchConnections = 12;
+export const webSearchProviders = ['tavily', 'deepseek', 'http'];
+const webSearchDefaults = {
+  tavily: 'https://api.tavily.com',
+  deepseek: 'https://api.deepseek.com',
+};
 
 export function providerBaseUrl(value, name) {
   let url;
@@ -15,19 +21,69 @@ export function providerBaseUrl(value, name) {
   return url.href.replace(/\/+$/, '');
 }
 
+export function webSearchBaseUrl(provider, value = '') {
+  if (!webSearchProviders.includes(provider))
+    throw configError('WEB_SEARCH_PROVIDER 只能是 tavily、deepseek 或 http');
+  if (typeof value !== 'string' || value.length > 2000 || /[\r\n\0]/.test(value))
+    throw configError('网页检索 API 基础地址格式不正确');
+  const base = value.trim() || webSearchDefaults[provider];
+  return base ? providerBaseUrl(base, 'WEB_SEARCH_BASE_URL') : '';
+}
+
+export function webSearchConnections(env) {
+  if (!configured(env.WEB_SEARCH_CONNECTIONS)) {
+    const provider = env.WEB_SEARCH_PROVIDER?.trim() || 'tavily';
+    const keyName =
+      provider === 'tavily' && !configured(env.WEB_SEARCH_API_KEY)
+        ? 'TAVILY_API_KEY'
+        : 'WEB_SEARCH_API_KEY';
+    return [
+      {
+        id: 'legacy',
+        provider,
+        baseUrl: webSearchBaseUrl(provider, env.WEB_SEARCH_BASE_URL),
+        apiKey: env[keyName]?.trim() || '',
+        requirements: [keyName, ...(provider === 'http' ? ['WEB_SEARCH_BASE_URL'] : [])],
+      },
+    ];
+  }
+
+  let rows;
+  try {
+    rows = JSON.parse(env.WEB_SEARCH_CONNECTIONS);
+  } catch {
+    throw configError('网页检索连接列表格式不正确');
+  }
+  if (!Array.isArray(rows) || rows.length > maxWebSearchConnections)
+    throw configError('最多配置 ' + maxWebSearchConnections + ' 个网页检索连接');
+  const ids = new Set();
+  const credentials = new Set();
+  return rows.map((row, index) => {
+    const { id = 'env-' + index, provider, baseUrl: address, apiKey } = row ?? {};
+    if (typeof id !== 'string' || !/^[\w-]{1,60}$/.test(id) || ids.has(id))
+      throw configError('网页检索连接编号无效或重复');
+    const baseUrl = webSearchBaseUrl(provider, address);
+    if (!baseUrl) throw configError('请填写兼容 HTTP 搜索服务的 HTTPS 地址');
+    if (!configured(apiKey) || !/^[\x21-\x7e]{1,2000}$/.test(apiKey.trim()))
+      throw configError('请为每个网页检索连接填写有效的 API Key');
+    const key = apiKey.trim();
+    const endpoint = provider === 'deepseek' ? baseUrl.replace(/\/v1$/, '') : baseUrl;
+    const identity = JSON.stringify([provider, endpoint, key]);
+    if (credentials.has(identity))
+      throw configError('网页检索连接重复，请使用不同的 API Key 或地址');
+    ids.add(id);
+    credentials.add(identity);
+    return { id, provider, baseUrl, apiKey: key, requirements: ['WEB_SEARCH_CONNECTIONS'] };
+  });
+}
+
 // Only this boundary knows provider names, legacy variable aliases and endpoints.
 // The acquisition/research flow consumes the same contract for every provider.
 export function researchProviderConfig(env = {}) {
-  const webProvider = env.WEB_SEARCH_PROVIDER?.trim() || 'tavily';
+  const webConnections = webSearchConnections(env);
   const modelProvider = env.RESEARCH_MODEL_PROVIDER?.trim() || 'deepseek';
-  if (!['tavily', 'deepseek', 'http'].includes(webProvider))
-    throw configError('WEB_SEARCH_PROVIDER 只能是 tavily、deepseek 或 http');
   if (!['deepseek', 'openai_compatible'].includes(modelProvider))
     throw configError('RESEARCH_MODEL_PROVIDER 只能是 deepseek 或 openai_compatible');
-  const webKeyName =
-    webProvider === 'tavily' && !configured(env.WEB_SEARCH_API_KEY)
-      ? 'TAVILY_API_KEY'
-      : 'WEB_SEARCH_API_KEY';
   const modelKeyName =
     modelProvider === 'deepseek' && !configured(env.RESEARCH_MODEL_API_KEY)
       ? 'DEEPSEEK_API_KEY'
@@ -35,13 +91,6 @@ export function researchProviderConfig(env = {}) {
   const modelBase =
     env.RESEARCH_MODEL_BASE_URL?.trim() ||
     (modelProvider === 'deepseek' ? 'https://api.deepseek.com' : '');
-  const webBase =
-    env.WEB_SEARCH_BASE_URL?.trim() ||
-    (webProvider === 'tavily'
-      ? 'https://api.tavily.com'
-      : webProvider === 'deepseek'
-        ? 'https://api.deepseek.com'
-        : '');
   const reasoningEffort = env.RESEARCH_MODEL_REASONING_EFFORT?.trim() || 'none';
   if (!['none', 'low', 'high', 'max'].includes(reasoningEffort))
     throw configError('研究推理强度只能是 none、low、high 或 max');
@@ -63,12 +112,12 @@ export function researchProviderConfig(env = {}) {
   )
     throw configError('研究模型输出上限必须是 4096–65536 的整数');
   return {
-    web: {
-      provider: webProvider,
-      baseUrl: webBase ? providerBaseUrl(webBase, 'WEB_SEARCH_BASE_URL') : '',
-      apiKey: env[webKeyName]?.trim() || '',
-      requirements: [webKeyName, ...(webProvider === 'http' ? ['WEB_SEARCH_BASE_URL'] : [])],
+    web: webConnections[0] ?? {
+      provider: '',
+      baseUrl: '',
+      requirements: ['WEB_SEARCH_CONNECTIONS'],
     },
+    webConnections,
     model: {
       provider: modelProvider,
       baseUrl: modelBase ? providerBaseUrl(modelBase, 'RESEARCH_MODEL_BASE_URL') : '',
@@ -92,7 +141,11 @@ export function researchProviderConfig(env = {}) {
 export function acquisitionConfig(env = {}) {
   const research = researchProviderConfig(env);
   const requirements = [...research.web.requirements, ...research.model.requirements];
-  const missing = requirements.filter((name) => !configured(env[name]));
+  const missing = requirements.filter(
+    (name) =>
+      !configured(env[name]) ||
+      (name === 'WEB_SEARCH_CONNECTIONS' && !research.webConnections.length),
+  );
   return {
     provider: 'native',
     webSearchProvider: research.web.provider,
