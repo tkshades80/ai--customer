@@ -39,7 +39,8 @@ export class WhatsAppStore {
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS wa_projects(
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL,
-        material_ids TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1
+        material_ids TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+        deleted INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS wa_members(
         project INTEGER NOT NULL REFERENCES wa_projects(id), username TEXT NOT NULL,
@@ -109,6 +110,9 @@ export class WhatsAppStore {
       ) WITHOUT ROWID;
     `);
     this.atomic(() => {
+      const projectColumns = this.db.prepare('PRAGMA table_info(wa_projects)').all();
+      if (!projectColumns.some((column) => column.name === 'deleted'))
+        this.db.exec('ALTER TABLE wa_projects ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
       if (
         !this.db
           .prepare('PRAGMA table_info(wa_numbers)')
@@ -159,7 +163,7 @@ export class WhatsAppStore {
   }
 
   project(id) {
-    return this.db.prepare('SELECT * FROM wa_projects WHERE id=?').get(id ?? null);
+    return this.db.prepare('SELECT * FROM wa_projects WHERE id=? AND deleted=0').get(id ?? null);
   }
 
   number(id) {
@@ -210,11 +214,11 @@ export class WhatsAppStore {
 
   projects(user, settings) {
     const rows = user.admin
-      ? this.db.prepare('SELECT * FROM wa_projects ORDER BY name,id').all()
+      ? this.db.prepare('SELECT * FROM wa_projects WHERE deleted=0 ORDER BY name,id').all()
       : this.db
           .prepare(
             `SELECT p.id,p.name FROM wa_members m JOIN wa_projects p ON p.id=m.project
-          WHERE m.username=? ORDER BY p.name,p.id`,
+          WHERE m.username=? AND p.deleted=0 ORDER BY p.name,p.id`,
           )
           .all(user.name);
     return rows.map((p) => ({
@@ -260,7 +264,7 @@ export class WhatsAppStore {
         const saved = this.db
           .prepare(
             `UPDATE wa_projects SET name=?,instruction=?,material_ids=?,
-          version=version+1 WHERE id=? AND version=?`,
+          version=version+1 WHERE id=? AND version=? AND deleted=0`,
           )
           .run(name, instruction, selected, id, input.version ?? 0);
         if (!saved.changes) throw whatsappError(409, '项目设置已更新，请重新读取');
@@ -273,6 +277,23 @@ export class WhatsAppStore {
       const add = this.db.prepare('INSERT INTO wa_members(project,username) VALUES(?,?)');
       for (const member of members) add.run(id, member);
       return id;
+    });
+  }
+
+  deleteProject(id, version) {
+    return this.atomic(() => {
+      const project = this.project(id);
+      if (!project) throw whatsappError(404, '项目已删除或不存在');
+      if (project.version !== version) throw whatsappError(409, '项目设置已更新，请重新读取');
+      if (this.db.prepare('SELECT 1 FROM wa_numbers WHERE project=? LIMIT 1').get(id))
+        throw whatsappError(409, '请先在收件箱管理中将号码移到其他项目或解除绑定，再删除此项目。');
+      this.db.prepare('DELETE FROM wa_members WHERE project=?').run(id);
+      // Keep the ID reserved so a stale page cannot act on a newly created project.
+      this.db
+        .prepare(
+          "UPDATE wa_projects SET deleted=1,name='',instruction='',material_ids='[]' WHERE id=?",
+        )
+        .run(id);
     });
   }
 
@@ -309,14 +330,15 @@ export class WhatsAppStore {
     if (!number?.display) throw whatsappError(404, '号码不存在');
     const name = text(input?.name, 60, true);
     const { projectId, mode } = input;
-    if (projectId !== null && (!Number.isSafeInteger(projectId) || !this.project(projectId)))
-      throw whatsappError(400, '请选择有效的项目');
     if (!['draft', 'auto'].includes(mode) || (mode === 'auto' && !projectId))
       throw whatsappError(400, '启用自动回复前请选择项目');
     if (mode === 'auto' && id !== this.pilotNumber)
       throw whatsappError(409, '此号码尚未指定为自动回复试点');
     const prompt = input.instruction === null ? null : text(input.instruction, 4000, true);
     return this.atomic(() => {
+      const project = this.project(projectId);
+      if (projectId !== null && (!Number.isSafeInteger(projectId) || !project))
+        throw whatsappError(400, '请选择有效的项目');
       const row = this.number(id);
       if (row.version !== input.version) throw whatsappError(409, '号码配置已更新，请重新读取');
       if (input.materialIds != null && !validReplyFileIds(input.materialIds))
@@ -330,7 +352,7 @@ export class WhatsAppStore {
       const handoffText =
         input.handoffText === undefined ? row.handoff_text : text(input.handoffText, 500);
       if (row.disconnected && mode === 'auto') throw whatsappError(409, '请重新连接后开启自动回复');
-      if (mode === 'auto' && !JSON.parse(materials ?? this.project(projectId).material_ids).length)
+      if (mode === 'auto' && !JSON.parse(materials ?? project.material_ids).length)
         throw whatsappError(409, '启用自动回复前请引用业务素材');
       const changed =
         row.project !== projectId ||

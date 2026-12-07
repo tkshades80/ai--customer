@@ -555,6 +555,8 @@ export function TradeDocuments() {
       sections={sections}
       selected={tab}
       onSelect={select}
+      collapsible
+      initiallyCollapsed={false}
     >
       <div className="section-page trade-page">
         <PageHeading
@@ -646,6 +648,7 @@ export function TradeDocuments() {
               document={selected}
               settings={settings}
               pdfOnly={tab === 'pdf'}
+              livePreview={tab === 'new' && !selected}
               seed={
                 unconfiguredDraft && { ...unconfiguredDraft, sellerId: settings.defaultSellerId }
               }

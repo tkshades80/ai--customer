@@ -11,6 +11,38 @@
   display: grid;
   gap: 16px;
 }
+.trade-page {
+  container-type: inline-size;
+}
+.trade-live-preview {
+  min-width: 0;
+}
+.trade-live-preview-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.trade-live-preview-header h2 {
+  font-size: 1rem;
+  margin: 0;
+}
+@container (min-width: 750px) {
+  .trade-editor-live {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+  .trade-editor-live > :not(form, .trade-live-preview, .trade-actions) {
+    grid-column: 1 / -1;
+  }
+  .trade-live-preview {
+    position: sticky;
+    top: 12px;
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+  }
+}
 .trade-editor fieldset,
 .trade-paper,
 .trade-link-customer,

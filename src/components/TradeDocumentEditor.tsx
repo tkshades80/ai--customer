@@ -373,6 +373,7 @@ export function TradeDocumentEditor({
   onDefaults,
   onPdf,
   pdfOnly = false,
+  livePreview = false,
   onSaveDraft,
   saveLabel,
 }: {
@@ -383,6 +384,7 @@ export function TradeDocumentEditor({
   onDefaults: (draft: TradeDocumentDraft) => void;
   onPdf: () => void;
   pdfOnly?: boolean;
+  livePreview?: boolean;
   onSaveDraft?: (draft: TradeDocumentDraft) => Promise<TradeDocument>;
   saveLabel?: string;
 }) {
@@ -431,6 +433,7 @@ export function TradeDocumentEditor({
     return () => controller.abort();
   }, [editable]);
   function change<Key extends keyof TradeDocumentDraft>(key: Key, value: TradeDocumentDraft[Key]) {
+    if (livePreview) setPreview(false);
     setDirty(true);
     setDraft((draft) => ({ ...draft, [key]: value }));
   }
@@ -461,8 +464,19 @@ export function TradeDocumentEditor({
       );
   }
   const targets = documentConversions[draft.type];
+  const paged = draft.type === 'PI' || draft.type === 'QUOTATION';
+  const paper = paged ? (
+    <TradePagedDocumentPreview
+      documentId={document?.id}
+      draft={!document || dirty ? draft : undefined}
+    >
+      <TradeDocumentPreview draft={draft} seller={seller} label="单据文字" />
+    </TradePagedDocumentPreview>
+  ) : (
+    <TradeDocumentPreview draft={draft} seller={seller} />
+  );
   return (
-    <div className="trade-editor">
+    <div className={livePreview ? 'trade-editor trade-editor-live' : 'trade-editor'}>
       {error && (
         <p className="trade-error" role="alert">
           {error}
@@ -502,21 +516,23 @@ export function TradeDocumentEditor({
       )}
       {editable && (
         <>
-          <div className="trade-toolbar">
-            <button
-              className={'btn ' + (!preview ? 'primary' : 'secondary')}
-              onClick={() => setPreview(false)}
-            >
-              编辑
-            </button>
-            <button
-              className={'btn ' + (preview ? 'primary' : 'secondary')}
-              onClick={() => setPreview(true)}
-            >
-              预览
-            </button>
-          </div>
-          {!preview && (
+          {!livePreview && (
+            <div className="trade-toolbar">
+              <button
+                className={'btn ' + (!preview ? 'primary' : 'secondary')}
+                onClick={() => setPreview(false)}
+              >
+                编辑
+              </button>
+              <button
+                className={'btn ' + (preview ? 'primary' : 'secondary')}
+                onClick={() => setPreview(true)}
+              >
+                预览
+              </button>
+            </div>
+          )}
+          {(livePreview || !preview) && (
             <form
               id="trade-document-form"
               onSubmit={(event) => {
@@ -534,6 +550,7 @@ export function TradeDocumentEditor({
                       disabled={!!document}
                       onChange={(event) => {
                         const type = event.currentTarget.value as DocumentType;
+                        if (livePreview) setPreview(false);
                         setDirty(true);
                         setDraft({
                           ...draft,
@@ -772,17 +789,21 @@ export function TradeDocumentEditor({
           )}
         </>
       )}
-      {(preview || !editable) &&
-        (draft.type === 'PI' || draft.type === 'QUOTATION' ? (
-          <TradePagedDocumentPreview
-            documentId={document?.id}
-            draft={!document || dirty ? draft : undefined}
-          >
-            <TradeDocumentPreview draft={draft} seller={seller} label="单据文字" />
-          </TradePagedDocumentPreview>
-        ) : (
-          <TradeDocumentPreview draft={draft} seller={seller} />
-        ))}
+      {livePreview ? (
+        <aside className="trade-live-preview" aria-label="实时预览">
+          <div className="trade-live-preview-header">
+            <h2>{preview ? '分页预览' : '实时预览'}</h2>
+            {paged && (
+              <button type="button" className="btn secondary" onClick={() => setPreview(!preview)}>
+                {preview ? '返回实时预览' : '分页预览'}
+              </button>
+            )}
+          </div>
+          {preview ? paper : <TradeDocumentPreview draft={draft} seller={seller} />}
+        </aside>
+      ) : (
+        (preview || !editable) && paper
+      )}
       {pdfOnly && document && (
         <button
           type="button"
@@ -799,7 +820,9 @@ export function TradeDocumentEditor({
             <button
               className="btn primary"
               disabled={busy || !seller}
-              {...(preview ? { onClick: save } : { type: 'submit', form: 'trade-document-form' })}
+              {...(preview && !livePreview
+                ? { onClick: save }
+                : { type: 'submit', form: 'trade-document-form' })}
             >
               {busy ? '正在处理…' : saveLabel || '保存单据'}
             </button>

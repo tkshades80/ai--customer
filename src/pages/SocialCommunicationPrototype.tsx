@@ -1046,6 +1046,8 @@ export default function SocialCommunicationPrototype() {
   const [inboxes, setInboxes] = useState<Inbox[]>([]);
   const [projects, setProjects] = useState<WhatsAppProject[]>([]);
   const [editProject, setEditProject] = useState<WhatsAppProject | 'new' | null>(null);
+  const [deletingProject, setDeletingProject] = useState<number | null>(null);
+  const [projectDeleteError, setProjectDeleteError] = useState('');
   const [canManage, setCanManage] = useState(true);
   const [serverFilters, setServerFilters] = useState(false);
   const [total, setTotal] = useState(0);
@@ -1499,6 +1501,27 @@ export default function SocialCommunicationPrototype() {
     }
   }
 
+  async function deleteProject(project: WhatsAppProject) {
+    if (
+      deletingProject !== null ||
+      !window.confirm(`删除「${project.name}」？项目配置和成员授权将被移除。`)
+    )
+      return;
+    setProjectDeleteError('');
+    setDeletingProject(project.id);
+    try {
+      await connectionRequest('projects/' + project.id + '/delete', { version: project.version });
+      setProjects((items) => items.filter((item) => item.id !== project.id));
+      setProjectFilter((filter) => (filter === String(project.id) ? '' : filter));
+      setFeedback('已删除项目');
+    } catch (e) {
+      setProjectDeleteError(e instanceof Error ? e.message : '删除项目失败，请重试。');
+    } finally {
+      setDeletingProject(null);
+      setRevision((n) => n + 1);
+    }
+  }
+
   return (
     <div className="social-page">
       <div
@@ -1724,6 +1747,11 @@ export default function SocialCommunicationPrototype() {
                     <Plus size={15} /> 添加项目
                   </button>
                 </div>
+                {projectDeleteError && (
+                  <p className="social-project-error" role="alert">
+                    {projectDeleteError}
+                  </p>
+                )}
                 {!projects.length && (
                   <p className="social-settings-empty">添加项目后可选择引用素材和协作成员。</p>
                 )}
@@ -1737,13 +1765,24 @@ export default function SocialCommunicationPrototype() {
                         位协作成员
                       </small>
                     </div>
-                    <button
-                      className="social-button"
-                      aria-label={'编辑项目 ' + item.name}
-                      onClick={() => setEditProject(item)}
-                    >
-                      编辑
-                    </button>
+                    <div className="social-project-actions">
+                      <button
+                        className="social-button"
+                        aria-label={'编辑项目 ' + item.name}
+                        disabled={deletingProject === item.id}
+                        onClick={() => setEditProject(item)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        className="social-button"
+                        aria-label={'删除项目 ' + item.name}
+                        disabled={deletingProject !== null}
+                        onClick={() => void deleteProject(item)}
+                      >
+                        {deletingProject === item.id ? '正在删除…' : '删除'}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

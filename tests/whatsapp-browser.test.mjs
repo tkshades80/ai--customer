@@ -162,6 +162,19 @@ test(
     await project.getByLabel('选择 ' + hours, { exact: true }).check();
     await project.getByRole('button', { name: '保存项目' }).click();
     await settings.getByText('共同项目', { exact: true }).waitFor();
+    await f.addProject('一次性验收项目', '', []);
+    await desktop.reload();
+    const deleteProject = settings.getByRole('button', { name: '删除项目 一次性验收项目' });
+    desktop.once('dialog', (dialog) => dialog.dismiss());
+    await deleteProject.click();
+    assert.ok(await deleteProject.isVisible());
+    await desktop.setViewportSize({ width: 390, height: 844 });
+    desktop.once('dialog', (dialog) => dialog.accept());
+    await deleteProject.click();
+    await deleteProject.waitFor({ state: 'detached' });
+    await desktop.reload();
+    await settings.getByText('共同项目', { exact: true }).waitFor();
+    assert.equal(await deleteProject.count(), 0);
 
     async function add() {
       await settings

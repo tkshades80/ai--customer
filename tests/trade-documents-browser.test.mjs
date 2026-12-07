@@ -123,9 +123,10 @@ test(
       .getByRole('combobox', { name: '卖方', exact: true })
       .selectOption({ label: 'Sea Company' });
     await writer.getByText('抬头、银行资料、印章和签名', { exact: true }).click();
-    await writer.getByText('SEA-222', { exact: true }).waitFor();
+    const form = writer.locator('#trade-document-form');
+    await form.getByText('SEA-222', { exact: true }).waitFor();
     for (const label of ['抬头', '印章', '签名'])
-      assert.equal(await writer.getByAltText(label, { exact: true }).count(), 1);
+      assert.equal(await form.getByAltText(label, { exact: true }).count(), 1);
     assert.equal(await writer.getByText('HEARTH-111', { exact: true }).count(), 0);
     await writer.getByRole('combobox', { name: '单据类型', exact: true }).selectOption('QUOTATION');
     await writer.getByLabel('编号', { exact: true }).fill('Q-MOBILE-B');
@@ -134,7 +135,11 @@ test(
     await writer.getByLabel('型号', { exact: true }).fill('M-B');
     await writer.getByLabel('数量', { exact: true }).fill('8');
     await writer.getByLabel('单价', { exact: true }).fill('7.5');
-    await roleButton(writer, '预览').click();
+    const mobileLive = writer.getByRole('complementary', { name: '实时预览' });
+    await mobileLive.getByText('Independent Buyer South', { exact: true }).waitFor();
+    await mobileLive.getByText('USD 60.00', { exact: true }).waitFor();
+    assert.ok((await mobileLive.boundingBox()).y > (await form.boundingBox()).y);
+    await roleButton(writer, '分页预览').click();
     const preview = writer.getByRole('region', { name: '单据预览' });
     await preview.getByRole('img', { name: '单据第 1 页，共 1 页' }).waitFor();
     await preview.getByText('查看单据文字', { exact: true }).click();
@@ -194,6 +199,22 @@ test(
     await admin.getByLabel('型号', { exact: true }).fill('M-A');
     await admin.getByLabel('数量', { exact: true }).fill('2');
     await admin.getByLabel('单价', { exact: true }).fill('14.1');
+    const desktopForm = admin.locator('#trade-document-form');
+    const desktopLive = admin.getByRole('complementary', { name: '实时预览' });
+    await desktopLive.getByText('Independent Buyer North', { exact: true }).waitFor();
+    await desktopLive.getByText('USD 28.20', { exact: true }).waitFor();
+    const formBounds = await desktopForm.boundingBox();
+    const previewBounds = await desktopLive.boundingBox();
+    assert.ok(previewBounds.x > formBounds.x + formBounds.width);
+    assert.ok(Math.abs(formBounds.width / (formBounds.width + previewBounds.width) - 0.6) < 0.01);
+    await roleButton(admin, '收起栏目导航').click();
+    assert.equal(await sidebar(admin).count(), 0);
+    assert.ok((await desktopForm.boundingBox()).width > formBounds.width);
+    assert.equal(
+      await admin.getByLabel('买方名称', { exact: true }).inputValue(),
+      'Independent Buyer North',
+    );
+    await roleButton(admin, '展开栏目导航').click();
     await roleButton(admin, '保存单据').click();
     await admin.getByRole('heading', { name: 'Q-DESKTOP-A' }).waitFor();
     await openTab(admin, '报价历史');

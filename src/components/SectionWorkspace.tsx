@@ -18,6 +18,7 @@ export function SectionWorkspace({
   className = '',
   panelPrefix,
   collapsible = false,
+  initiallyCollapsed = collapsible,
 }: {
   title: string;
   icon: LucideIcon;
@@ -29,8 +30,9 @@ export function SectionWorkspace({
   className?: string;
   panelPrefix?: string;
   collapsible?: boolean;
+  initiallyCollapsed?: boolean;
 }) {
-  const [collapsed, setCollapsed] = useState(collapsible);
+  const [collapsed, setCollapsed] = useState(initiallyCollapsed);
   const compact = collapsible && collapsed;
   return (
     <div className={`section-workspace ${className}${compact ? ' section-compact' : ''}`}>

@@ -75,6 +75,7 @@ export function MaterialSearchTest() {
               </option>
             ))}
           </select>
+          <small>使用此邮箱在「邮件中心 → 自动回复」中已保存的引用资料。</small>
         </label>
         <label>
           测试问题
