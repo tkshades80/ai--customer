@@ -1,3 +1,5 @@
+import { countryFor } from '../src/domain/country-catalog.ts';
+import { exclusionConditionsKey } from '../server/exclusion-conditions.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -2891,7 +2893,7 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
   });
 });
 
-test('到期计划排除中国大陆、香港、澳门和台湾的经营主体，海外客户照常入库', async (t) => {
+test('全球到期任务按官网证据入库，指定市场保留地域准入规则', async (t) => {
   t.mock.timers.enable({
     apis: ['Date', 'setInterval'],
     now: Date.parse('2030-01-01T08:59:50+08:00'),
@@ -2950,11 +2952,15 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
     ],
   ]);
   const localEnv = { TAVILY_API_KEY: 'fixture-search', DEEPSEEK_API_KEY: 'fixture-model' };
+  const restrictedHosts = ['shenzhen', 'taipei', 'kowloon', 'macau', 'china-address'];
+  const domesticAndUnknown = ['China', 'Taiwan', 'Hong Kong', 'Macao', 'China']
+    .map((country) => countryFor(country).name)
+    .concat('待核实');
   const expectedByScope = [
     [
       'worldwide',
       'Asia/Shanghai',
-      ['Australia', 'France', 'United States', '待核实'],
+      ['Australia', 'France', 'United States', '待核实', ...domesticAndUnknown].sort(),
       '"zip screens" supplier United States',
     ],
     [
@@ -2972,7 +2978,9 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
       const request = JSON.parse(options.body);
       if (url === 'https://api.tavily.com/search') {
         queries.push(request.query);
-        return json({ results: [...fixtures.keys()].map((url) => ({ url })) });
+        const links = [...fixtures.keys()];
+        const control = links.pop();
+        return json({ results: [control, ...links].map((url) => ({ url })) });
       }
       if (url === 'https://api.tavily.com/extract') return json({ results: [] });
       assert.equal(url, 'https://api.deepseek.com/responses');
@@ -3039,6 +3047,18 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
                 : ''),
       }),
     });
+    if (country === 'worldwide') {
+      const previousTarget = { country, product: 'zip screens', query_mode: 'auto' };
+      native.store.insertExclusion(
+        exclusionConditionsKey(previousTarget, { legacyWorldwide: true }),
+        'shenzhen-window.example.org',
+        {
+          id: 'old-worldwide-country-exclusion',
+          createdAt: new Date().toISOString(),
+          output: { reason: '经营主体位于中国大陆、香港、澳门或台湾，不在获客范围内' },
+        },
+      );
+    }
     await withApp({ env: localEnv, nativeImpl: native, fetchImpl }, async (base) => {
       const request = async (path, body) => {
         const response = await fetch(
@@ -3054,7 +3074,7 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
         return data;
       };
       const schedulesPath = '/api/v1/acquisition/schedules';
-      const archivePath = '/api/v1/leads/real/list?page=1';
+      const archivePath = '/api/v1/leads/real/list';
       const { leads: before } = await request(archivePath);
       assert.deepEqual(before, []);
       const saved = await request(schedulesPath, {
@@ -3063,7 +3083,7 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
           country,
           product: 'zip screens',
           query_mode: 'auto',
-          target_count: country === 'worldwide' ? 203 : 10,
+          target_count: 10,
         },
         timing: { repeat: 'once', startDate: '2030-01-01', times: ['09:00'], timezone },
       });
@@ -3093,17 +3113,15 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
         if (job.status !== 'running') break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      assert.equal(job.status, 'partial', JSON.stringify(job.rows));
+      assert.equal(job.status, country === 'worldwide' ? 'completed' : 'partial');
       assert.equal(job.input.country, country);
-      assert.equal(job.reason, 'exhausted');
-      assert.equal(job.remainingTarget, (country === 'worldwide' ? 203 : 10) - expected.length);
+      assert.equal(job.reason, country === 'worldwide' ? 'target_reached' : 'exhausted');
+      assert.equal(job.remainingTarget, 10 - expected.length);
       assert.equal(job.admissionVersion, 'website-admission-v1');
       assert.equal(job.inserted, expected.length, JSON.stringify(job.rows));
       assert.equal(job.searchStats[0].query, firstQuery);
       assert.equal(queries[0], firstQuery);
       if (country === 'worldwide') {
-        assert.ok(queries.some((query) => /Australia/i.test(query)));
-        assert.ok(queries.every((query) => !/France|China/i.test(query)));
         for (const region of ['lyon', 'unlocated'])
           assert.equal(
             job.rows.find(({ source_url }) => source_url.includes(region)).result,
@@ -3113,27 +3131,35 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
       }
       assert.equal(
         job.rows.find(({ source_url }) => source_url.includes('conflicting')).result,
-        'review',
+        country === 'worldwide' ? 'inserted' : 'review',
       );
-      for (const region of ['shenzhen', 'taipei', 'kowloon', 'macau', 'china-address']) {
+      for (const region of restrictedHosts) {
         const row = job.rows.find(({ source_url }) => source_url.includes(region));
-        assert.deepEqual(
-          [row.result, row.reason],
-          ['rejected', '经营主体位于中国大陆、香港、澳门或台湾，不在获客范围内'],
-        );
+        if (country === 'worldwide') assert.equal(row.result, 'inserted', region);
+        else
+          assert.deepEqual(
+            [row.result, row.reason],
+            ['rejected', '经营主体位于中国大陆、香港、澳门或台湾，不在获客范围内'],
+          );
       }
+      assert.equal(
+        job.rows.find(({ source_url }) => source_url?.includes('coast-tours')).result,
+        'rejected',
+      );
       const { leads } = await request(archivePath);
       assert.deepEqual(leads.map((lead) => lead.market).sort(), expected);
       assert.deepEqual(
         leads.map(({ name, website }) => [name, website]).sort(),
         [...fixtures]
-          .filter(([, { name }]) =>
-            [
-              'Mesa Window Supply',
-              'Perth Window Supply',
-              'lyon Window Supply',
-              'unlocated Window Supply',
-            ].includes(name),
+          .filter(
+            ([, { name }]) =>
+              (country === 'worldwide' && name !== 'Coast Tours') ||
+              [
+                'Mesa Window Supply',
+                'Perth Window Supply',
+                'lyon Window Supply',
+                'unlocated Window Supply',
+              ].includes(name),
           )
           .map(([url, { name }]) => [name, url])
           .sort(),
@@ -3619,6 +3645,8 @@ test('门店页补足邮箱和所有公开电话，同页不重复读取且不�
 for (const [product_scope, country] of [
   ['all', 'United States'],
   ['specific', 'United States'],
+  ['all', 'Japan'],
+  ['specific', 'Brazil'],
 ]) {
   test(`${country} 的 ${product_scope} 范围内，相关企业国家未知仍入库，核实后归入实际市场`, async () => {
     const modelOverrides = { actual_country: null };
@@ -5292,7 +5320,7 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     assert.equal(response.status, 202);
     return (await response.json()).id;
   };
-  const readJob = async (id) => {
+  const readJob = async (id, stopAfterRows) => {
     const deadline = performance.now() + 30_000;
     let job;
     do {
@@ -5300,6 +5328,14 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
       assert.equal(response.status, 200);
       job = await response.json();
       if (['completed', 'partial', 'paused'].includes(job.status)) return job;
+      if (
+        stopAfterRows &&
+        job.status === 'running' &&
+        job.rows.length >= stopAfterRows &&
+        job.searchStats.some(({ queued, researched }) => queued > 0 && researched >= queued) &&
+        !job.current
+      )
+        await fetch(base + '/acquisition/jobs/' + id + '/stop', { method: 'POST' });
       await new Promise((resolve) => setTimeout(resolve, 10));
     } while (performance.now() < deadline);
     assert.fail(
@@ -5320,7 +5356,7 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     const resume = () => fetch(base + `/acquisition/jobs/${jobId}/resume`, { method: 'POST' });
     const resumed = await Promise.all([resume(), resume()]);
     assert.ok(resumed.some(({ status }) => status === 200));
-    const job = await readJob(jobId);
+    const job = await readJob(jobId, 7);
     assert.equal(writes, 1);
     assert.equal(
       job.inserted,
@@ -5380,7 +5416,7 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     );
 
     const firstPaid = paidRequests.length;
-    const repeated = await readJob(await startJob('subject-credit-repeat'));
+    const repeated = await readJob(await startJob('subject-credit-repeat'), 2);
     assert.equal(repeated.inserted, 0);
     assert.equal(paidRequests.length, firstPaid);
     assert.deepEqual(
@@ -5393,7 +5429,7 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     t.mock.timers.tick(25 * 60 * 60 * 1000);
     fixtures.get(north).updatedSupply =
       'We supply made-to-measure roller blinds for commercial buildings. We also cover residential windows.';
-    const changed = await readJob(await startJob('subject-credit-changed'));
+    const changed = await readJob(await startJob('subject-credit-changed'), 2);
     assert.equal(changed.inserted, 0);
     assert.equal(changed.rows[0].record_id, job.rows[0].record_id);
     assert.equal(paidRequests.length - firstPaid, 2);

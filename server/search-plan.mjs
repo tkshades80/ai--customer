@@ -3,6 +3,7 @@ import acquisition from '../src/data/acquisition.json' with { type: 'json' };
 import { automaticSearchPlan, MAX_AUTO_SEARCH_QUERIES } from '../src/domain/search-query.mjs';
 import {
   acquisitionCountryNames,
+  worldwideAcquisitionCountryNames,
   countryFor,
   WORLDWIDE_COUNTRY,
 } from '../src/domain/country-catalog.ts';
@@ -35,12 +36,20 @@ const localizedWords = {
 };
 
 export function unifiedSearchPlan(input, platformFilters, { adaptive = false } = {}) {
-  const plan = searchPlan(input).map((entry) => ({
+  const worldwide = input.country === WORLDWIDE_COUNTRY;
+  const adaptiveWorldwide = worldwide && adaptive;
+  const territories = worldwide
+    ? adaptiveWorldwide
+      ? worldwideAcquisitionCountryNames
+      : acquisitionCountryNames
+    : [input.country];
+  const sourcePlan = adaptiveWorldwide
+    ? worldwideWebsiteSearches(input, territories)
+    : searchPlan(input);
+  const plan = sourcePlan.map((entry) => ({
     ...entry,
     language: input.query_mode !== 'auto' && entry.query === input.search_query ? 'und' : 'en',
   }));
-  const worldwide = input.country === WORLDWIDE_COUNTRY;
-  const territories = worldwide ? acquisitionCountryNames : [input.country];
   const broad = isAllProductScope(input);
   const products = broad ? [] : productTerms(input);
   const markets = [];
@@ -58,7 +67,7 @@ export function unifiedSearchPlan(input, platformFilters, { adaptive = false } =
       });
     }
   }
-  const firstPass = worldwide ? Math.max(acquisitionCountryNames.length, products.length) : 1;
+  const firstPass = worldwide ? Math.max(territories.length, products.length) : 1;
   const interleaved = plan
     .slice(0, firstPass)
     .map(
@@ -107,7 +116,24 @@ export function unifiedSearchPlan(input, platformFilters, { adaptive = false } =
   }
   const unique = [...new Map(mixed.map((entry) => [entry.query, entry])).values()];
   if (!adaptive) return unique.slice(0, MAX_AUTO_SEARCH_QUERIES);
-  return reserveWebsiteSearches(unique, territories);
+  const limit = adaptiveWorldwide
+    ? territories.length * (rewriteSampleSize + 3) + MAX_AUTO_SEARCH_QUERIES
+    : MAX_AUTO_SEARCH_QUERIES;
+  return reserveWebsiteSearches(unique, territories, limit);
+}
+
+function worldwideWebsiteSearches(input, territories) {
+  const source = automaticSearchPlan(input);
+  const passes = Math.min(source.length, rewriteSampleSize + 3);
+  const plan = [];
+  for (let pass = 0; pass < passes; pass++) {
+    for (const [index, country] of territories.entries()) {
+      const query = source[(pass + index) % source.length].query;
+      const place = query.length + country.length < 128 ? country : countryFor(country).code;
+      if (query.length + place.length < 128) plan.push({ country, query: query + ' ' + place });
+    }
+  }
+  return plan;
 }
 
 const websiteSections = [
@@ -121,12 +147,9 @@ const websiteSections = [
   'showrooms',
 ];
 
-function reserveWebsiteSearches(plan, territories) {
+function reserveWebsiteSearches(plan, territories, limit) {
   // A market needs the evaluation sample plus enough slots to dispatch its first trial.
-  const minimum = Math.min(
-    rewriteSampleSize + 3,
-    Math.floor(MAX_AUTO_SEARCH_QUERIES / territories.length),
-  );
+  const minimum = Math.min(rewriteSampleSize + 3, Math.floor(limit / territories.length));
   const websites = new Map(territories.map((country) => [country, []]));
   const seen = new Set();
   for (const entry of plan) {
@@ -168,7 +191,7 @@ function reserveWebsiteSearches(plan, territories) {
       if (entries[index]) extraRows.push(entries[index]);
     }
   }
-  let extra = MAX_AUTO_SEARCH_QUERIES - reserved.size;
+  let extra = limit - reserved.size;
   return plan.concat(extraRows).filter((entry) => reserved.has(entry) || extra-- > 0);
 }
 

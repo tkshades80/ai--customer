@@ -71,6 +71,10 @@ import { listFollowupTasks, readFollowupTask } from './followup-task-view.mjs';
 import { readCustomerTimeline, timelineOriginal } from './customer-timeline.mjs';
 import { searchPlan, unifiedSearchPlan } from './search-plan.mjs';
 import {
+  WORLDWIDE_COUNTRY,
+  worldwideAcquisitionCountryNames,
+} from '../src/domain/country-catalog.ts';
+import {
   describePlatformFilters,
   readPlatformFilters,
   savePlatformFilters,
@@ -1080,8 +1084,19 @@ export function createApp({
             provider.identityVersion
               ? unifiedSearchPlan(target, filters, { adaptive: true })
               : searchPlan(target);
-          if (input.market_countries.length <= 1)
-            return json(response, 200, { queries: plan(input) });
+          if (input.market_countries.length <= 1) {
+            const queries = plan(input);
+            return json(
+              response,
+              200,
+              input.country === WORLDWIDE_COUNTRY
+                ? {
+                    queries: queries.slice(0, worldwideAcquisitionCountryNames.length),
+                    totalQueries: queries.length,
+                  }
+                : { queries },
+            );
+          }
           const first = [],
             extra = [];
           const extraLimit = Math.max(0, 100 - input.market_countries.length);

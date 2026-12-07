@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BatchJobs } from '../server/batch-jobs.mjs';
 import { isSocialSearch, unifiedSearchPlan } from '../server/search-plan.mjs';
-import { acquisitionCountryNames } from '../src/domain/country-catalog.ts';
+import { acquisitionMarkets } from '../src/domain/country-catalog.ts';
 import { validateTarget } from '../server/search-target.mjs';
 import { buildSearchQuery } from '../src/domain/search-query.mjs';
 
@@ -156,9 +156,15 @@ test('全球任务为每个现有市场保留首次评估与试跑机会', () =>
         })
       : targetFor('worldwide');
     const adaptive = unifiedSearchPlan(input, undefined, { adaptive: true });
-    assert.ok(adaptive.length <= 600);
+    assert.ok(adaptive.length <= 600 + acquisitionMarkets.length * 11);
     assert.ok(adaptive.some(isSocialSearch));
-    for (const country of acquisitionCountryNames) {
+    assert.deepEqual(
+      [
+        ...new Set(adaptive.slice(0, acquisitionMarkets.length).map(({ country }) => country)),
+      ].sort(),
+      acquisitionMarkets.map(({ value }) => value).sort(),
+    );
+    for (const { value: country } of acquisitionMarkets) {
       const queries = adaptive.filter(
         (entry) => entry.country === country && !isSocialSearch(entry),
       );
@@ -229,4 +235,24 @@ test('新全球轮次承接升级前同范围的候选及下一条搜索', async
   assert.equal(next.carriedCandidates, 1);
   assert.equal(next.queue[0].domain, 'carry.example');
   assert.deepEqual(next.queryPlan[next.cursor], legacy.queryPlan[legacy.cursor]);
+});
+
+test('全球实际派发先覆盖全部可选市场', async (t) => {
+  const visited = [];
+  let id;
+  const jobs = new BatchJobs({
+    schedule: false,
+    identityVersion: 'registered-operator-v1',
+    generateSearchQueries: async () => ({ queries: [] }),
+    discover: async (_input, { country }) => {
+      visited.push(country);
+      if (visited.length === acquisitionMarkets.length) jobs.stop(id);
+      return { candidates: [] };
+    },
+  });
+  t.after(() => jobs.close());
+  id = jobs.create(targetFor('worldwide'), 'first-pass-every-market').id;
+  await jobs.work(id);
+  assert.equal(visited.length, 246);
+  assert.deepEqual([...visited].sort(), acquisitionMarkets.map(({ value }) => value).sort());
 });

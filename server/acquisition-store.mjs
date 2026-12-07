@@ -563,7 +563,7 @@ export class AcquisitionStore {
             if (op.admission_version && op.admission_version !== 'legacy') continue;
             if (!op.input?.item || !op.input?.input || !op.id || !(op.updatedAt || op.createdAt))
               continue;
-            key = exclusionConditionsKey(op.input.input);
+            key = exclusionConditionsKey(op.input.input, { legacyWorldwide: true });
             domain = domainKey(op.input.item.source_url);
           } catch {
             continue;

@@ -25,7 +25,7 @@ import {
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { countryTarget, validateCountryScope } from './search-target.mjs';
 import {
-  acquisitionCountryNames,
+  worldwideAcquisitionCountryNames,
   countryFor,
   WORLDWIDE_COUNTRY,
 } from '../src/domain/country-catalog.ts';
@@ -49,7 +49,7 @@ function discoveryPlanKey(input, plan, platformFilters, workflowVersion) {
     return createHash('sha256')
       .update(
         JSON.stringify([
-          exclusionConditionsKey(input),
+          exclusionConditionsKey(input, { legacyWorldwide: true }),
           plan,
           ...(platformFilters ? [platformFilters] : []),
           ...(workflowVersion ? [workflowVersion] : []),
@@ -1300,7 +1300,7 @@ export class BatchJobs {
       const id = metric?.discoveryRequestId;
       const retired =
         job.input.country === WORLDWIDE_COUNTRY &&
-        !acquisitionCountryNames.includes(job.pendingSearch.country);
+        !worldwideAcquisitionCountryNames.includes(job.pendingSearch.country);
       if (!id && !retired) throw fail(409, '当前搜索缺少请求编号，等待核对');
       if (id && !(await this.discoveryReady(id))) {
         metric.pendingQuery = job.pendingSearch;
@@ -1459,7 +1459,10 @@ export class BatchJobs {
       // Reconcile any prior write first, then forbid new work in retired markets.
       validateCountryScope(job.input);
       if (job.input.country === WORLDWIDE_COUNTRY) {
-        if (job.pendingSearch && !acquisitionCountryNames.includes(job.pendingSearch.country)) {
+        if (
+          job.pendingSearch &&
+          !worldwideAcquisitionCountryNames.includes(job.pendingSearch.country)
+        ) {
           const metric = job.searchStats.at(-1);
           if (metric) {
             metric.status = 'failed';
@@ -1468,8 +1471,14 @@ export class BatchJobs {
           }
           job.pendingSearch = null;
         }
-        if (job.queryPlan?.some(({ country }) => !acquisitionCountryNames.includes(country))) {
-          job.queryPlan = job.batch ? unifiedSearchPlan(job.input) : searchPlan(job.input);
+        if (
+          job.queryPlan?.some(({ country }) => !worldwideAcquisitionCountryNames.includes(country))
+        ) {
+          job.queryPlan = job.batch
+            ? unifiedSearchPlan(job.input, job.platformFilters, {
+                adaptive: Boolean(job.queryGeneration),
+              })
+            : searchPlan(job.input);
           job.cursor = 0;
         }
       }

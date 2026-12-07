@@ -139,7 +139,7 @@ import { pageRelevance } from './relevance.mjs';
 import { validateTarget } from './search-target.mjs';
 import {
   acquisitionMarkets,
-  acquisitionCountryNames,
+  worldwideAcquisitionCountryNames,
   countryFor,
   WORLDWIDE_COUNTRY,
 } from '../src/domain/country-catalog.ts';
@@ -936,7 +936,9 @@ export class NativeAcquisition {
     const conditionsKey = exclusionConditionsKey(input);
     this.store.backfillExclusions();
     const markets =
-      input.country === WORLDWIDE_COUNTRY ? acquisitionCountryNames : input.market_countries;
+      input.country === WORLDWIDE_COUNTRY
+        ? worldwideAcquisitionCountryNames
+        : input.market_countries;
     if (
       (search?.country || input.country === WORLDWIDE_COUNTRY) &&
       !markets.includes(search?.country)
@@ -2471,6 +2473,7 @@ export class NativeAcquisition {
     );
   }
   stopForAcquisitionLocation(op, storedCountry) {
+    if (op.input?.input?.country === WORLDWIDE_COUNTRY) return null;
     const research = op.research;
     const restricted = isExcludedAcquisitionLocation(research?.actual_country);
     const checked = research?.acquisition_location_checked === acquisitionLocationVersion;
@@ -3277,6 +3280,7 @@ export class NativeAcquisition {
           research.profile_match === 'not_matched' ||
           research.eligibility?.status === 'rejected');
       const fallbackNeedsBusinessEvidence =
+        input.country !== WORLDWIDE_COUNTRY &&
         page.fallback_only &&
         !['B', 'BC'].includes(research.audience) &&
         research.eligibility?.code !== 'commercial_custom_supply';
@@ -4596,7 +4600,11 @@ export class NativeAcquisition {
       const stopped = this.stopForAcquisitionLocation(op, fieldText(fieldValue(op.fields, '国家')));
       if (stopped) return stopped;
     }
-    if (op.action === 'insert' && op.research?.target_market?.status === 'not_matched')
+    if (
+      op.action === 'insert' &&
+      op.input?.input?.country !== WORLDWIDE_COUNTRY &&
+      op.research?.target_market?.status === 'not_matched'
+    )
       return this.rejectNewCandidate(op, '官网明确不服务本次目标市场');
     if (op.action === 'insert') {
       const countryField = canonicalCustomerFields(op.fields)['国家'];
