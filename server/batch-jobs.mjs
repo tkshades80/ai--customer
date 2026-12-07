@@ -12,6 +12,7 @@ import {
   unifiedSearchPlan,
 } from './search-plan.mjs';
 import { recordsBusinessMismatch, searchOutcomes } from './search-outcomes.mjs';
+import { queryHistoryWindow, recentSearchHistory } from './search-query-history.mjs';
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { countryTarget, validateCountryScope } from './search-target.mjs';
 import {
@@ -818,10 +819,20 @@ export class BatchJobs {
   }
   initialSearchQueries(job, input) {
     const country = countryFor(input.country);
+    const now = this.now();
+    const previous = this.db
+      .prepare(
+        `SELECT data -> '$.input' AS input, data -> '$.searchStats' AS metrics,
+                data ->> '$.countPolicy' AS countPolicy
+         FROM jobs WHERE ${overviewScope}=? AND ${overviewUpdated}>=? AND id<>?
+         ORDER BY ${overviewUpdated} DESC`,
+      )
+      .iterate(job.scope, new Date(now - queryHistoryWindow).toISOString(), job.id);
     return this.generateSearchQueries(input, {
       operationId: job.id + ':search-query-initial:' + country.code,
       jobId: job.id,
       resourceBudget: resourceBudget(job),
+      ...recentSearchHistory(previous, input, now),
     });
   }
   rememberMarket(job, input) {

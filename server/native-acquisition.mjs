@@ -779,6 +779,7 @@ export class NativeAcquisition {
       resourceBudget,
       feedback,
       history,
+      historicalQueries = [],
       limit = 6,
       isMaintaining = () => false,
     },
@@ -786,7 +787,6 @@ export class NativeAcquisition {
     const target = validateTarget(input);
     if (!operationId || target.country === WORLDWIDE_COUNTRY) return { queries: [] };
     const model = this.providers.model;
-    if (!model) return { queries: [] };
     if (isMaintaining()) return { queries: [], deferred: true };
     const existing = this.store.get(operationId);
     const conditions = exclusionConditionsKey(target);
@@ -796,6 +796,33 @@ export class NativeAcquisition {
     )
       throw conflict('搜索词生成编号与获客条件不匹配');
     if (existing?.state === 'completed') return existing.output;
+    const languages =
+      existing?.input.languages ||
+      marketSearchLanguages(target.country, this.store.marketWebsiteLanguages(target.country));
+    const reusable = existing
+      ? existing.input.reusable || []
+      : historicalQueries
+          .filter(({ language }) => languages.includes(language))
+          .sort((a, b) => languages.indexOf(a.language) - languages.indexOf(b.language))
+          .slice(0, limit);
+    const enoughReusable =
+      reusable.length >= limit &&
+      languages
+        .filter((language, index) => index === 0 || language !== 'en')
+        .every((language) => reusable.some((query) => query.language === language));
+    if (!model) {
+      const requests = existing ? paidRequestSummaries(existing) : [];
+      return requests.some(({ status }) => ['unknown', 'pending'].includes(status))
+        ? {
+            operationId,
+            queries: reusable,
+            requests,
+            usage: existing.research_usage,
+            pending: true,
+          }
+        : { queries: reusable };
+    }
+    if (!existing && enoughReusable) return { queries: reusable };
     const ceiling = resourceBudget?.limits?.modelCalls;
     const alreadyDispatched = Object.keys(existing?.paid_requests || {}).length > 0;
     // A separate company extraction and product check must still be affordable.
@@ -804,27 +831,33 @@ export class NativeAcquisition {
       ceiling !== undefined &&
       ceiling - (this.store.resourceUsage(jobId).modelCalls || 0) <= 2
     )
-      return { queries: [] };
-    const languages =
-      existing?.input.languages ||
-      marketSearchLanguages(target.country, this.store.marketWebsiteLanguages(target.country));
+      return { queries: reusable };
     const request =
       existing?.input.request ||
       searchQueryRequest(target, { languages, limit, feedback, history });
     const op =
       existing ||
-      this.store.begin(operationId, { generation: conditions, languages, limit, request })
+      this.store.begin(operationId, { generation: conditions, languages, limit, request, reusable })
         .operation;
     if (resourceBudget) op.resourceBudget = resourceBudget;
     op.stage = 'search_query_generation';
     op.research_usage ||= { model_calls: 0, cache_hits: 0, input_chars: 0 };
-    const summarize = (queries, pending = false) => ({
-      operationId,
-      queries,
-      requests: paidRequestSummaries(op),
-      usage: op.research_usage,
-      ...(pending ? { pending } : {}),
-    });
+    const summarize = (queries, pending = false) => {
+      const unique = new Map();
+      for (const query of [...reusable, ...queries]) {
+        const signature = query.query.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+        if (!unique.has(signature)) unique.set(signature, query);
+      }
+      return {
+        operationId,
+        queries: [...unique.values()]
+          .sort((a, b) => languages.indexOf(a.language) - languages.indexOf(b.language))
+          .slice(0, op.input.limit),
+        requests: paidRequestSummaries(op),
+        usage: op.research_usage,
+        ...(pending ? { pending } : {}),
+      };
+    };
     if (alreadyDispatched && !(await this.reconcilePaidRequests(op))) return summarize([], true);
     if (!alreadyDispatched && isMaintaining()) return { queries: [], deferred: true };
     let queries = [];
