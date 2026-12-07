@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { outreachApi } from '../outreachApi';
 import { formatBeijingTime } from '../domain/date-time.mjs';
+import { Modal } from './ui';
 import './MailReturnFlow.css';
 
 const path = '/api/v1/connections/mail-tracking';
 type Status = { requested: boolean; enabled: boolean; origin: string; hasSecret: boolean };
+type RecipientOptions = { recipients: string[]; recipientVersion: number };
 type Verification = {
   id: string;
   number: string;
@@ -18,22 +20,22 @@ type Verification = {
   note: string;
   to: string | null;
 };
-type Settings = Status & {
-  source: 'workspace' | 'environment';
-  keySource: 'workspace' | 'environment' | 'none';
-  allowedOrigins: string[];
-  retiring: { origin: string; until: string; routed: boolean }[];
-  keyRetirements: string[];
-  routeMissing: boolean;
-  retentionMissing: boolean;
-  version: number;
-  failed: boolean;
-  retentionDays: number;
-  senders: { id: string; email: string }[];
-  recipients: string[];
-  target: string;
-  verification: Verification | null;
-};
+type Settings = Status &
+  RecipientOptions & {
+    source: 'workspace' | 'environment';
+    keySource: 'workspace' | 'environment' | 'none';
+    allowedOrigins: string[];
+    retiring: { origin: string; until: string; routed: boolean }[];
+    keyRetirements: string[];
+    routeMissing: boolean;
+    retentionMissing: boolean;
+    version: number;
+    failed: boolean;
+    retentionDays: number;
+    senders: { id: string; email: string }[];
+    target: string;
+    verification: Verification | null;
+  };
 const statusNames: Record<Verification['state'], string> = {
   sending: '正在发送验证邮件',
   waiting: '验证邮件已发出，等待打开与点击',
@@ -75,11 +77,16 @@ export function MailTrackingSettings() {
   const [retainPreviousOrigin, setRetainPreviousOrigin] = useState(false);
   const [rotate, setRotate] = useState(false);
   const [mailboxId, setMailboxId] = useState('');
-  const [recipient, setRecipient] = useState('');
+  const [selectedRecipient, setRecipient] = useState('');
+  const [recipientDraft, setRecipientDraft] = useState<RecipientOptions>();
+  const [newAddress, setNewAddress] = useState('');
+  const [recipientError, setRecipientError] = useState('');
+  const recipient = data?.recipients.includes(selectedRecipient) ? selectedRecipient : '';
   const nonce = useRef<{ requestId: string; mailboxId: string; recipient: string } | null>(null);
 
   function setForm(value: Settings) {
     setData(value);
+    setRecipient((current) => (value.recipients.includes(current) ? current : ''));
     setEnabled(value.requested);
     setOrigin(value.origin);
     setRetainPreviousOrigin(false);
@@ -126,7 +133,12 @@ export function MailTrackingSettings() {
       request<Settings>('', { signal: controller.signal })
         .then((value) => {
           if (!controller.signal.aborted)
-            setData((current) => (current?.version === value.version ? value : current));
+            setData((current) =>
+              current?.version === value.version &&
+              current.recipientVersion <= value.recipientVersion
+                ? value
+                : current,
+            );
         })
         .catch(() => {})
         .finally(() => {
@@ -168,8 +180,30 @@ export function MailTrackingSettings() {
     }
   }
 
+  async function saveRecipients() {
+    if (!recipientDraft || busy) return;
+    setBusy(true);
+    setRecipientError('');
+    setNotice('');
+    try {
+      const value = await request<RecipientOptions>('/recipients', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(recipientDraft),
+      });
+      setData((current) => current && { ...current, ...value });
+      setRecipient((current) => (value.recipients.includes(current) ? current : ''));
+      setRecipientDraft(undefined);
+      setNotice('受控收件地址已保存');
+    } catch (error) {
+      setRecipientError(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function send() {
-    if (!data || busy) return;
+    if (!data?.enabled || !recipient || busy) return;
     setBusy(true);
     setNotice('');
     setError('');
@@ -316,92 +350,193 @@ export function MailTrackingSettings() {
               )}
             </div>
           </form>
-          {data.enabled && (
-            <section className="mail-tracking-settings" aria-label="受控回流验证">
-              <h2>受控回流验证</h2>
-              <p>在选定的受控收件箱打开图片并点击验证链接，再核对同一编号的两个回流信号。</p>
-              {(!data.senders.length || !data.recipients.length || !data.target) && (
-                <p role="status">
-                  {!data.senders.length
-                    ? '请先在邮件中心验证发件邮箱。'
-                    : !data.recipients.length
-                      ? '服务器尚未配置受控收件地址。'
-                      : '服务器尚未配置有效的验证链接。'}
-                </p>
-              )}
-              <form
-                className="mail-return-filters"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void send();
+          <section className="mail-tracking-settings" aria-label="受控回流验证">
+            <h2>受控回流验证</h2>
+            <p>在选定的受控收件箱打开图片并点击验证链接，再核对同一编号的两个回流信号。</p>
+            {!data.enabled && <p role="status">启用并完成邮件追踪配置后即可发送验证邮件。</p>}
+            {!data.senders.length && <p role="status">请先在邮件中心验证发件邮箱。</p>}
+            {!data.recipients.length && (
+              <p role="status">暂无受控收件地址。请先添加并保存测试邮箱。</p>
+            )}
+            {!data.target && <p role="status">服务器尚未配置有效的验证链接。</p>}
+            <form
+              className="mail-return-filters"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send();
+              }}
+            >
+              <label>
+                发件邮箱
+                <select
+                  aria-label="验证发件邮箱"
+                  value={mailboxId}
+                  disabled={busy || !data.senders.length}
+                  onChange={(event) => setMailboxId(event.target.value)}
+                >
+                  <option value="">请选择发件邮箱</option>
+                  {data.senders.map(({ id, email }) => (
+                    <option key={id} value={id}>
+                      {email}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                受控收件地址
+                <select
+                  aria-label="受控收件地址"
+                  value={recipient}
+                  disabled={busy || !data.recipients.length}
+                  onChange={(event) => setRecipient(event.target.value)}
+                >
+                  <option value="">请选择受控地址</option>
+                  {data.recipients.map((email) => (
+                    <option key={email} value={email}>
+                      {email}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn secondary"
+                disabled={busy || loading}
+                onClick={() => {
+                  setNewAddress('');
+                  setRecipientError('');
+                  setRecipientDraft({
+                    recipients: data.recipients,
+                    recipientVersion: data.recipientVersion,
+                  });
                 }}
               >
-                <label>
-                  发件邮箱
-                  <select
-                    aria-label="验证发件邮箱"
-                    value={mailboxId}
-                    disabled={busy}
-                    onChange={(event) => setMailboxId(event.target.value)}
+                管理收件地址
+              </button>
+              <button
+                className="btn primary"
+                disabled={
+                  busy ||
+                  loading ||
+                  !data.enabled ||
+                  !mailboxId ||
+                  !recipient ||
+                  !data.target ||
+                  attemptState === 'sending' ||
+                  (attemptState === 'unknown' &&
+                    data.verification?.mailboxId === mailboxId &&
+                    data.verification.recipient === recipient)
+                }
+              >
+                {attemptState === 'failed' || attemptState === 'no_signal'
+                  ? '重试验证邮件'
+                  : '发送验证邮件'}
+              </button>
+            </form>
+            {recipientDraft && (
+              <Modal title="管理收件地址" onClose={() => !busy && setRecipientDraft(undefined)}>
+                <div className="modal-body mail-tracking-recipient-editor">
+                  <p>仅可使用尚未接入邮件中心的测试邮箱。保存后更新验证邮件的收件地址。</p>
+                  <form
+                    className="mail-return-filters"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const address = newAddress.trim().toLowerCase();
+                      if (!address) return;
+                      if (recipientDraft.recipients.includes(address)) {
+                        setRecipientError(`${address} 已在受控收件地址列表中`);
+                        return;
+                      }
+                      setRecipientDraft({
+                        ...recipientDraft,
+                        recipients: [...recipientDraft.recipients, address],
+                      });
+                      setNewAddress('');
+                      setRecipientError('');
+                    }}
                   >
-                    <option value="">请选择发件邮箱</option>
-                    {data.senders.map(({ id, email }) => (
-                      <option key={id} value={id}>
-                        {email}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  受控收件地址
-                  <select
-                    aria-label="受控收件地址"
-                    value={recipient}
-                    disabled={busy}
-                    onChange={(event) => setRecipient(event.target.value)}
-                  >
-                    <option value="">请选择受控地址</option>
-                    {data.recipients.map((email) => (
-                      <option key={email} value={email}>
-                        {email}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  className="btn primary"
-                  disabled={
-                    busy ||
-                    loading ||
-                    !mailboxId ||
-                    !recipient ||
-                    !data.target ||
-                    attemptState === 'sending' ||
-                    (attemptState === 'unknown' &&
-                      data.verification?.mailboxId === mailboxId &&
-                      data.verification.recipient === recipient)
-                  }
-                >
-                  {attemptState === 'failed' || attemptState === 'no_signal'
-                    ? '重试验证邮件'
-                    : '发送验证邮件'}
-                </button>
-              </form>
-              {data.verification && (
-                <div className="mail-return-actions">
-                  <span>
-                    验证编号 {data.verification.number} · {data.verification.sender} →{' '}
-                    {data.verification.recipient}
-                  </span>
-                  {data.verification.note && <span>{data.verification.note}</span>}
-                  <span>
-                    打开请求 {data.verification.opened} 次 · 点击请求 {data.verification.clicked} 次
-                  </span>
-                  {data.verification.to && <Link to={data.verification.to}>查看验证邮件回流</Link>}
+                    <label>
+                      测试邮箱
+                      <input
+                        type="email"
+                        autoComplete="off"
+                        maxLength={254}
+                        disabled={busy}
+                        value={newAddress}
+                        onChange={(event) => {
+                          setNewAddress(event.target.value);
+                          setRecipientError('');
+                        }}
+                      />
+                    </label>
+                    <button className="btn secondary" disabled={busy || !newAddress.trim()}>
+                      添加
+                    </button>
+                  </form>
+                  {recipientError && <p role="alert">{recipientError}</p>}
+                  {recipientDraft.recipients.length ? (
+                    <ul aria-label="测试邮箱列表">
+                      {recipientDraft.recipients.map((email) => (
+                        <li key={email}>
+                          <span>{email}</span>
+                          <button
+                            type="button"
+                            className="btn secondary"
+                            aria-label={`移除 ${email}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setRecipientDraft({
+                                ...recipientDraft,
+                                recipients: recipientDraft.recipients.filter(
+                                  (address) => address !== email,
+                                ),
+                              });
+                              setRecipientError('');
+                            }}
+                          >
+                            移除
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p role="status">列表为空。保存后将无法选择收件地址或发送验证邮件。</p>
+                  )}
+                  <div className="modal-actions">
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={busy}
+                      onClick={() => setRecipientDraft(undefined)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={busy || !!newAddress.trim()}
+                      onClick={() => void saveRecipients()}
+                    >
+                      {busy ? '正在保存…' : '保存收件地址'}
+                    </button>
+                  </div>
                 </div>
-              )}
-            </section>
-          )}
+              </Modal>
+            )}
+            {data.verification && (
+              <div className="mail-return-actions">
+                <span>
+                  验证编号 {data.verification.number} · {data.verification.sender} →{' '}
+                  {data.verification.recipient}
+                </span>
+                {data.verification.note && <span>{data.verification.note}</span>}
+                <span>
+                  打开请求 {data.verification.opened} 次 · 点击请求 {data.verification.clicked} 次
+                </span>
+                {data.verification.to && <Link to={data.verification.to}>查看验证邮件回流</Link>}
+              </div>
+            )}
+          </section>
         </>
       )}
       {notice && <p role="status">{notice}</p>}

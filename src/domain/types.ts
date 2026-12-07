@@ -255,9 +255,21 @@ export interface ResearchUsage {
   truncated_pages?: number;
 }
 
+export interface WebSearchConnectionInput {
+  id?: string;
+  provider: 'tavily' | 'deepseek' | 'http';
+  baseUrl: string;
+  apiKey?: string;
+}
+
 export interface ConnectionSettings {
   provider: string;
   ready: boolean;
+  webSearchConnections: (Omit<WebSearchConnectionInput, 'apiKey'> & {
+    id: string;
+    maskedValue: string;
+  })[];
+  webSearchConnectionLimit: number;
   fields: {
     key: string;
     label: string;

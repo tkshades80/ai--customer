@@ -120,7 +120,7 @@ export async function startIssue146Preview(options = {}) {
     getScope: () => scope,
     customers: () => customers,
     mailboxes: {
-      list: () => accounts,
+      list: () => [...accounts, ...(options.additionalMailboxes || [])],
       get: (id) => accounts.find((account) => account.id === id),
       send: options.send || fail,
     },

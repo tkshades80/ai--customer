@@ -786,11 +786,19 @@ export function createApp({
           const result = await business.handle(request, url, readJson);
           return json(response, result.status, result.body);
         }
-        if ([mailTrackingSettingsPath, mailTrackingSettingsPath + '/test'].includes(url.pathname)) {
+        if (
+          [
+            mailTrackingSettingsPath,
+            mailTrackingSettingsPath + '/test',
+            mailTrackingSettingsPath + '/recipients',
+          ].includes(url.pathname)
+        ) {
           const actor = mailTrackingAdmin(env, request);
           await mailTracking.ready;
           const service = outreach();
           const flow = service.mailReturnFlow;
+          if (url.pathname.endsWith('/recipients') && request.method === 'PUT')
+            return json(response, 200, flow.verification.saveRecipients(await readJson(request)));
           if (url.pathname.endsWith('/test') && request.method === 'POST')
             return json(
               response,
@@ -826,6 +834,7 @@ export function createApp({
             // Material parsing keeps one key for the entire request, including remote file cleanup.
             // Product-document settings retain their existing in-flight extraction guard.
             const independent =
+              body?.webSearchConnections === undefined &&
               keys.length > 0 &&
               keys.every(
                 (key) =>

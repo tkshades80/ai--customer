@@ -1,14 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { documentModelConfig } from './product-documents.mjs';
 import {
   acquisitionConfig,
-  providerBaseUrl,
+  maxWebSearchConnections,
   researchProviderConfig,
+  webSearchBaseUrl,
+  webSearchConnections,
+  webSearchProviders,
 } from './acquisition-config.mjs';
 
 const fields = [
-  ['WEB_SEARCH_PROVIDER', '网页检索提供方', false, ['tavily', 'deepseek', 'http']],
+  ['WEB_SEARCH_PROVIDER', '网页检索提供方', false, webSearchProviders],
   ['WEB_SEARCH_BASE_URL', '网页检索 API 基础地址', false],
   ['WEB_SEARCH_API_KEY', '网页检索 API Key', true],
   ['TAVILY_API_KEY', 'Tavily API Key', true],
@@ -45,6 +49,30 @@ export function maskConnectionSecret(value) {
   return chars.slice(0, visible).join('') + '********' + chars.slice(-visible).join('');
 }
 
+function saveWebSearchConnections(rows, env) {
+  if (!Array.isArray(rows) || rows.length > maxWebSearchConnections)
+    throw fail('最多配置 ' + maxWebSearchConnections + ' 个网页检索连接');
+  const existing = new Map(webSearchConnections(env).map((row) => [row.id, row]));
+  const next = rows.map((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) throw fail('网页检索连接格式不正确');
+    const { id, provider, baseUrl: address, apiKey: replacement } = row;
+    const previous = existing.get(id);
+    if (id !== undefined && !previous) throw fail('网页检索连接已变更，请重新读取配置');
+    const baseUrl = webSearchBaseUrl(provider, address);
+    if (
+      replacement !== undefined &&
+      (typeof replacement !== 'string' ||
+        /^(?:.{2}|.{4})?\*{8}(?:.{2}|.{4})?$/.test(replacement.trim()))
+    )
+      throw fail('请填写完整的网页检索 API Key');
+    const sameEndpoint = previous?.provider === provider && previous.baseUrl === baseUrl;
+    const apiKey = replacement?.trim() || (sameEndpoint ? previous.apiKey : '');
+    const idUnchanged = sameEndpoint && previous.apiKey === apiKey;
+    return { id: idUnchanged ? previous.id : randomUUID(), provider, baseUrl, apiKey };
+  });
+  return JSON.stringify(next);
+}
+
 export function connectionEnvironment(env = process.env) {
   return new ApiConnections({
     env,
@@ -58,13 +86,18 @@ export class ApiConnections {
     this.path = path;
     this.saved = {};
     this.mailTracking = null;
+    this.mailTrackingRecipients = null;
     if (path) {
       try {
         const stored = JSON.parse(readFileSync(path, 'utf8'));
         if (stored.mailTracking && typeof stored.mailTracking === 'object')
           this.mailTracking = stored.mailTracking;
+        if (Array.isArray(stored.mailTrackingRecipients?.addresses))
+          this.mailTrackingRecipients = stored.mailTrackingRecipients;
         for (const [key] of fields)
           if (typeof stored[key] === 'string') this.saved[key] = stored[key];
+        if (typeof stored.WEB_SEARCH_CONNECTIONS === 'string')
+          this.saved.WEB_SEARCH_CONNECTIONS = stored.WEB_SEARCH_CONNECTIONS;
       } catch (error) {
         if (error.code !== 'ENOENT') throw new Error('API 连接配置无法读取，请检查本机配置文件');
       }
@@ -93,6 +126,13 @@ export class ApiConnections {
       provider: 'native',
       webSearchProvider: config.webSearchProvider,
       researchModelProvider: config.researchModelProvider,
+      webSearchConnectionLimit: maxWebSearchConnections,
+      webSearchConnections: research.webConnections.map(({ id, provider, baseUrl, apiKey }) => ({
+        id,
+        provider,
+        baseUrl,
+        maskedValue: maskConnectionSecret(apiKey),
+      })),
       fields: fields.map(([key, label, secret, options]) => ({
         key,
         label,
@@ -146,6 +186,13 @@ export class ApiConnections {
     for (const key of cleared) next[key] = '';
     if (next.DEEPSEEK_MODEL && !/^[\w.-]{1,100}$/.test(next.DEEPSEEK_MODEL))
       throw fail('模型名称只能包含字母、数字、下划线、点或短横线');
+    if (body.webSearchConnections !== undefined) {
+      try {
+        next.WEB_SEARCH_CONNECTIONS = saveWebSearchConnections(body.webSearchConnections, current);
+      } catch (error) {
+        throw fail(error.message);
+      }
+    }
     const merged = { ...this.base, ...next };
     if (
       merged.RESEARCH_MODEL_MODEL &&
@@ -168,11 +215,18 @@ export class ApiConnections {
     this.mailTracking = settings;
   }
 
-  persist(values, mailTracking) {
+  saveMailTrackingRecipients(recipients) {
+    this.persist(this.saved, this.mailTracking, recipients);
+    this.mailTrackingRecipients = recipients;
+  }
+
+  persist(values, mailTracking, mailTrackingRecipients = this.mailTrackingRecipients) {
     if (!this.path) return;
     mkdirSync(dirname(this.path), { recursive: true });
     const temporary = this.path + '.tmp';
-    const stored = mailTracking ? { ...values, mailTracking } : values;
+    const stored = { ...values };
+    if (mailTracking) stored.mailTracking = mailTracking;
+    if (mailTrackingRecipients) stored.mailTrackingRecipients = mailTrackingRecipients;
     writeFileSync(temporary, JSON.stringify(stored, null, 2), { mode: 0o600 });
     renameSync(temporary, this.path);
   }
