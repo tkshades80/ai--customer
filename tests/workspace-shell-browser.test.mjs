@@ -15,7 +15,7 @@ const executablePath = [
 const navigation = (page) => page.getByRole('navigation', { name: '主导航', exact: true });
 
 test(
-  '桌面和手机的获客、定时计划及客户库只提供外贸地区选项',
+  '桌面和手机可区分全球获客与指定市场，客户库保留地区筛选',
   { skip: !executablePath, timeout: 45000 },
   async (t) => {
     const fixture = await startWhatsAppFixture({ authGateway: true });
@@ -57,6 +57,22 @@ test(
         const asia = markets.getByRole('button', { name: '亚洲', exact: true });
         if ((await asia.getAttribute('aria-pressed')) !== 'true') await asia.click();
         assert.ok(await markets.getByRole('checkbox', { name: /Japan/ }).isChecked());
+        const global = markets.getByRole('button', { name: '所有国家', exact: true });
+        const request = page.waitForRequest(
+          (req) =>
+            req.url().endsWith('/search-preview') &&
+            req.method() === 'POST' &&
+            req.postDataJSON().country === 'worldwide',
+        );
+        await global.click();
+        const scope = (await request).postDataJSON();
+        assert.equal(scope.market_countries, undefined);
+        assert.equal(await global.getAttribute('aria-pressed'), 'true');
+        assert.equal(await markets.getByRole('checkbox', { name: /Japan/ }).isChecked(), false);
+        const summary = page.getByRole('complementary', { name: '任务摘要' });
+        await summary.getByText(/搜索 246 个可选市场.*属地查不到可留空/).waitFor();
+        await markets.getByRole('checkbox', { name: /Japan/ }).check();
+        assert.equal(await global.getAttribute('aria-pressed'), 'false');
       };
       await page.goto(origin);
       await open('获客任务');

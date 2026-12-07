@@ -141,6 +141,9 @@ const option = (c: (typeof countries)[number]) => ({
 });
 export const acquisitionMarkets = exportCountries.map(option);
 export const acquisitionCountryNames = targetCountries.map(({ name }) => name);
+export const worldwideAcquisitionCountryNames = [
+  ...new Set([...acquisitionCountryNames, ...acquisitionMarkets.map(({ value }) => value)]),
+];
 export const WORLDWIDE_COUNTRY = 'worldwide';
 export const WORLDWIDE_LABEL = '所有国家';
 export const acquisitionScopes = [

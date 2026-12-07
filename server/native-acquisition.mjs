@@ -9,6 +9,12 @@ import {
 } from './social-posts.mjs';
 import { isSocialSearch } from './search-plan.mjs';
 import {
+  marketSearchLanguages,
+  rewriteRegions,
+  searchQueryRequest,
+  validatedSearchQueries,
+} from './search-query-generation.mjs';
+import {
   configuredPlatformReason,
   isBuiltInWebsitePlatform,
   configuredPlatformMatch,
@@ -133,7 +139,7 @@ import { pageRelevance } from './relevance.mjs';
 import { validateTarget } from './search-target.mjs';
 import {
   acquisitionMarkets,
-  acquisitionCountryNames,
+  worldwideAcquisitionCountryNames,
   countryFor,
   WORLDWIDE_COUNTRY,
 } from '../src/domain/country-catalog.ts';
@@ -773,6 +779,145 @@ export class NativeAcquisition {
   directoryFor(input, country, metrics) {
     return nextDirectory(this.directories, input, country, metrics);
   }
+  async generateSearchQueries(
+    input,
+    {
+      operationId,
+      jobId,
+      resourceBudget,
+      feedback,
+      history,
+      historicalQueries = [],
+      limit = 6,
+      isMaintaining = () => false,
+    },
+  ) {
+    const target = validateTarget(input);
+    if (!operationId || target.country === WORLDWIDE_COUNTRY) return { queries: [] };
+    const model = this.providers.model;
+    if (isMaintaining()) return { queries: [], deferred: true };
+    const existing = this.store.get(operationId);
+    const conditions = exclusionConditionsKey(target);
+    if (
+      existing &&
+      (existing.scope !== this.store.scope || existing.input.generation !== conditions)
+    )
+      throw conflict('搜索词生成编号与获客条件不匹配');
+    if (existing?.state === 'completed') return existing.output;
+    const languages =
+      existing?.input.languages ||
+      marketSearchLanguages(target.country, this.store.marketWebsiteLanguages(target.country));
+    const reusable = existing
+      ? existing.input.reusable || []
+      : historicalQueries
+          .filter(({ language }) => languages.includes(language))
+          .sort((a, b) => languages.indexOf(a.language) - languages.indexOf(b.language))
+          .slice(0, limit);
+    const enoughReusable =
+      reusable.length >= limit &&
+      languages
+        .filter((language, index) => index === 0 || language !== 'en')
+        .every((language) => reusable.some((query) => query.language === language));
+    if (!model) {
+      const requests = existing ? paidRequestSummaries(existing) : [];
+      return requests.some(({ status }) => ['unknown', 'pending'].includes(status))
+        ? {
+            operationId,
+            queries: reusable,
+            requests,
+            usage: existing.research_usage,
+            pending: true,
+          }
+        : { queries: reusable };
+    }
+    if (!existing && enoughReusable) return { queries: reusable };
+    const ceiling = resourceBudget?.limits?.modelCalls;
+    const alreadyDispatched = Object.keys(existing?.paid_requests || {}).length > 0;
+    // A separate company extraction and product check must still be affordable.
+    if (
+      !alreadyDispatched &&
+      ceiling !== undefined &&
+      ceiling - (this.store.resourceUsage(jobId).modelCalls || 0) <= 2
+    )
+      return { queries: reusable };
+    const regions = existing ? existing.input.regions : rewriteRegions(target, feedback);
+    const request =
+      existing?.input.request ||
+      searchQueryRequest(target, { languages, limit, feedback, history, regions });
+    const op =
+      existing ||
+      this.store.begin(operationId, {
+        generation: conditions,
+        languages,
+        limit,
+        request,
+        reusable,
+        regions,
+      }).operation;
+    if (resourceBudget) op.resourceBudget = resourceBudget;
+    op.stage = 'search_query_generation';
+    op.research_usage ||= { model_calls: 0, cache_hits: 0, input_chars: 0 };
+    const summarize = (queries, pending = false) => {
+      const unique = new Map();
+      for (const query of [...reusable, ...queries]) {
+        const signature = query.query.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+        if (!unique.has(signature)) unique.set(signature, query);
+      }
+      return {
+        operationId,
+        queries: [...unique.values()]
+          .sort((a, b) => languages.indexOf(a.language) - languages.indexOf(b.language))
+          .slice(0, op.input.limit),
+        requests: paidRequestSummaries(op),
+        usage: op.research_usage,
+        ...(pending ? { pending } : {}),
+      };
+    };
+    if (alreadyDispatched && !(await this.reconcilePaidRequests(op))) return summarize([], true);
+    if (!alreadyDispatched && isMaintaining()) return { queries: [], deferred: true };
+    let queries = [];
+    const ask = () =>
+      this.paidRequest(
+        op,
+        'model_search_queries',
+        model,
+        [model.cacheIdentity, request],
+        () => {
+          op.research_usage.model_calls++;
+          op.research_usage.input_chars += request.messages[1].content.length;
+        },
+        (requestId) => model.research(request, { requestId }),
+      );
+    const savedAnswer = () =>
+      Object.values(op.paid_requests || {}).find(({ status }) => status === 'completed');
+    let response;
+    try {
+      if (alreadyDispatched) {
+        const receipt = savedAnswer();
+        if (receipt) {
+          response = receipt.response;
+          this.settlePaidBudget(op, receipt, response);
+        }
+      } else response = await ask();
+    } catch (error) {
+      if (error.paidRequest?.status === 'unknown') {
+        if (!(await this.reconcilePaidRequests(op))) return summarize([], true);
+        response = savedAnswer()?.response;
+      } else if (!error.paidRequest && !isAcquisitionResourceBudget(error)) throw error;
+    }
+    if (response) {
+      try {
+        queries = validatedSearchQueries(target, readResearchJson(response), {
+          languages,
+          limit: op.input.limit,
+          regions,
+        });
+      } catch {
+        // An incomplete or invalid model answer falls back to the existing plan.
+      }
+    }
+    return this.store.complete(op, summarize(queries)).output;
+  }
   async discover(
     input,
     search,
@@ -791,7 +936,9 @@ export class NativeAcquisition {
     const conditionsKey = exclusionConditionsKey(input);
     this.store.backfillExclusions();
     const markets =
-      input.country === WORLDWIDE_COUNTRY ? acquisitionCountryNames : input.market_countries;
+      input.country === WORLDWIDE_COUNTRY
+        ? worldwideAcquisitionCountryNames
+        : input.market_countries;
     if (
       (search?.country || input.country === WORLDWIDE_COUNTRY) &&
       !markets.includes(search?.country)
@@ -2326,6 +2473,7 @@ export class NativeAcquisition {
     );
   }
   stopForAcquisitionLocation(op, storedCountry) {
+    if (op.input?.input?.country === WORLDWIDE_COUNTRY) return null;
     const research = op.research;
     const restricted = isExcludedAcquisitionLocation(research?.actual_country);
     const checked = research?.acquisition_location_checked === acquisitionLocationVersion;
@@ -3132,6 +3280,7 @@ export class NativeAcquisition {
           research.profile_match === 'not_matched' ||
           research.eligibility?.status === 'rejected');
       const fallbackNeedsBusinessEvidence =
+        input.country !== WORLDWIDE_COUNTRY &&
         page.fallback_only &&
         !['B', 'BC'].includes(research.audience) &&
         research.eligibility?.code !== 'commercial_custom_supply';
@@ -4451,7 +4600,11 @@ export class NativeAcquisition {
       const stopped = this.stopForAcquisitionLocation(op, fieldText(fieldValue(op.fields, '国家')));
       if (stopped) return stopped;
     }
-    if (op.action === 'insert' && op.research?.target_market?.status === 'not_matched')
+    if (
+      op.action === 'insert' &&
+      op.input?.input?.country !== WORLDWIDE_COUNTRY &&
+      op.research?.target_market?.status === 'not_matched'
+    )
       return this.rejectNewCandidate(op, '官网明确不服务本次目标市场');
     if (op.action === 'insert') {
       const countryField = canonicalCustomerFields(op.fields)['国家'];

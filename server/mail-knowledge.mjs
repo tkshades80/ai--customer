@@ -652,7 +652,9 @@ export function answerMailQuestion(
     return {
       ...fallback(
         zh,
-        products.length ? '已选资料中没有与问题对应的已核实字段' : '此邮箱尚无可用的已审核资料',
+        products.length || faqs.length
+          ? '已选资料中没有与问题对应的已核实字段'
+          : '此邮箱尚无可用的已审核资料',
       ),
       ...draft,
     };

@@ -64,7 +64,51 @@ test('执行记录按状态独立分页，旧轮次可直达且列表仅读摘�
       };
       for (let i = 1; i <= 12; i++) seed('active-' + i, i === 12 ? 'stopping' : 'running');
       for (let i = 1; i <= 11; i++) seed('paused-' + i, 'paused', { manualPaused: i === 1 });
-      for (let i = 1; i <= 107; i++) seed('done-' + i, i % 2 ? 'completed' : 'partial');
+      const metric = {
+        status: 'completed',
+        query: 'same text',
+        queued: 1,
+        researched: 1,
+        filtered: 0,
+        duplicates: 0,
+        inserted: 0,
+      };
+      seed('done-1', 'completed', {
+        rows: [
+          { result: 'inserted', evidence: '证据'.repeat(8192) },
+          {
+            search_id: 'first',
+            operation_id: 'candidate-japan',
+            result: 'review',
+            review_kind: 'collection_failed',
+            collection_attempts: [{ status: 'timeout' }, { status: 'blocked', http_status: 403 }],
+            web_usage: { web_extract_calls: 0 },
+            research_usage: { model_calls: 0 },
+          },
+          {
+            search_id: 'second',
+            operation_id: 'candidate-brazil',
+            result: 'rejected',
+            business_mismatch: true,
+            collection_attempts: [{ status: 'ok' }],
+            web_usage: { web_extract_calls: 2, web_extract_credits: 3 },
+            research_usage: {
+              model_calls: 2,
+              model_calls_with_input_tokens: 2,
+              input_tokens: 124,
+              output_tokens: 18,
+            },
+            paid_requests: [{ status: 'failed' }],
+          },
+          { search_id: 'legacy', result: 'rejected', reason: '旧记录无分类' },
+        ],
+        searchStats: [
+          { ...metric, id: 'first', country: 'Japan', usage: { credits: 1 } },
+          { ...metric, id: 'second', country: 'Brazil', paid_requests: [], usage: { credits: 0 } },
+          { ...metric, id: 'legacy', country: 'Japan' },
+        ],
+      });
+      for (let i = 2; i <= 107; i++) seed('done-' + i, i % 2 ? 'completed' : 'partial');
       seed('deleted', 'paused', { sourceDeletedAt: '2026-11-30T01:00:00.000Z' });
     } finally {
       db.close();
@@ -113,7 +157,28 @@ test('执行记录按状态独立分页，旧轮次可直达且列表仅读摘�
     );
     assert.equal((await get('&running=-1&paused=2.5&history=99')).groups.history.page, 11);
     assert.equal((await get('&job=missing')).selectedFound, false);
-    assert.equal((await (await fetch(url + '/done-1')).json()).rows[0].evidence.length, 16384);
+    const detail = await (await fetch(url + '/done-1')).json();
+    assert.equal(detail.rows[0].evidence.length, 16384);
+    const [japan, brazil, legacy] = detail.searchStats.map(({ outcome }) => outcome);
+    assert.equal(japan.settled, true);
+    assert.equal(japan.collectionFailed, 1);
+    assert.equal(japan.collectionTimeout, 1);
+    assert.equal(japan.collectionForbidden, 1);
+    assert.equal(japan.businessMismatch, 0);
+    assert.equal(japan.usage.searchCredits, 1);
+    assert.equal(japan.usage.modelInputTokens, 0);
+    assert.equal(brazil.settled, true);
+    assert.equal(brazil.collectionSucceeded, 1);
+    assert.equal(brazil.businessMismatch, 1);
+    assert.equal(brazil.providerFailed, 1);
+    assert.equal(brazil.usage.searchCredits, 0);
+    assert.equal(brazil.usage.extractCredits, 3);
+    assert.equal(brazil.usage.modelInputTokens, 124);
+    assert.equal(brazil.usage.modelOutputTokens, null);
+    assert.equal(legacy.settled, false);
+    assert.equal(legacy.businessMismatch, null);
+    assert.equal(legacy.usage.searchCredits, null);
+    assert.equal(legacy.usage.modelCalls, null);
     const active = await (await fetch(url + '?view=active')).json();
     assert.equal(active.jobs.length, 24);
     assert.deepEqual(
@@ -488,7 +553,9 @@ test('两国立即获客和异国定时轮次并行，同国互斥，新增企�
     return { results: [{ url: known }, ...(match ? [{ url: match[5] }] : [])] };
   };
   native.providers.web.extract = async () => ({ results: [] });
-  native.providers.model.research = async ({ messages }) => {
+  native.providers.model.research = async ({ messages, schemaName }) => {
+    if (schemaName === 'acquisition_search_queries')
+      return { output_text: JSON.stringify({ queries: [] }) };
     const { pages, sources } = JSON.parse(messages[1].content);
     let response;
     if (sources) {
@@ -602,7 +669,15 @@ test('两国立即获客和异国定时轮次并行，同国互斥，新增企�
       assert.equal(socialSearches.length, expected.length ? 1 : 7);
       if (!expected.length)
         assert.ok(socialSearches.some(({ query }) => query.startsWith('site:x.com')));
-      assert.equal(job.searches - socialSearches.length, expected.length ? 4 : 24);
+      const websiteSearches = job.searchStats.filter(({ source_kind }) => source_kind === 'web');
+      if (expected.length) assert.equal(websiteSearches.length, 4);
+      else {
+        assert.ok(websiteSearches.length >= 11);
+        assert.equal(
+          new Set(websiteSearches.map(({ query }) => query)).size,
+          websiteSearches.length,
+        );
+      }
       if (!expected.length) {
         assert.equal(job.reason, 'exhausted');
         assert.equal(job.batch.previousBoundary, 'search_limit');

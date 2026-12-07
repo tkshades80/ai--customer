@@ -18,7 +18,11 @@ export function validateCountryScope(input) {
 }
 
 export function countryTarget(input, country) {
-  if ((input.market_countries?.length ?? 0) < 2) return input;
+  if (
+    (input.market_countries?.length ?? 0) < 2 &&
+    (input.country !== WORLDWIDE_COUNTRY || country === WORLDWIDE_COUNTRY)
+  )
+    return input;
   return {
     ...input,
     country,

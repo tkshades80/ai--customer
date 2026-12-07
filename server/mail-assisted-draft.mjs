@@ -303,7 +303,7 @@ export function guardAssistedDraft(service, { id, source, draft, origin, key }) 
     throw fail(409, '来信、资料或草稿已变化，请重新核对后人工发送');
 }
 
-export async function composeMailDraft(service, basis, model) {
+export async function composeMailDraft(service, basis, model, { includeAttachments = true } = {}) {
   if (!model?.generate || !model.name) throw fail(503, '草稿模型未就绪，请核对服务端模型连接配置');
   if (basis.answer.clarification)
     return { body: basis.answer.body, sources: [], needsManager: true };
@@ -339,9 +339,10 @@ export async function composeMailDraft(service, basis, model) {
     }
   }
   const query = [basis.mail.subject, basis.question].join(' ');
-  const match = replyAttachmentFilter(query)('image/jpeg')
-    ? service.matchDraftPhotos?.(basis)
-    : { attachments: [] };
+  const match =
+    includeAttachments && replyAttachmentFilter(query)('image/jpeg')
+      ? service.matchDraftPhotos?.(basis)
+      : { attachments: [] };
   const attachments = match?.attachments ?? service.draftPhotos?.(basis.sources, query) ?? [];
   const originals = [
     ...new Map(
@@ -423,12 +424,13 @@ export async function composeMailDraft(service, basis, model) {
       )
     )
       throw fail(502, '模型选择的附件与引用资料不一致，请重新起草');
-    const chosen = indexes.length
-      ? service.attachReplyOriginals(
-          [...new Set(indexes)].map((i) => originals[i]),
-          attachments,
-        )
-      : attachments;
+    const chosen =
+      includeAttachments && indexes.length
+        ? service.attachReplyOriginals(
+            [...new Set(indexes)].map((i) => originals[i]),
+            attachments,
+          )
+        : attachments;
     return {
       ...answer,
       ...(chosen.length ? { attachments: chosen } : {}),

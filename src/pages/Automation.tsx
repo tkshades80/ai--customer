@@ -27,6 +27,7 @@ import {
   countryFor,
   isCountryScope,
   marketTimeZone,
+  worldwideAcquisitionCountryNames,
   WORLDWIDE_COUNTRY,
   WORLDWIDE_LABEL,
 } from '../domain/country-catalog';
@@ -592,6 +593,12 @@ export function Automation({
         <p>
           <strong>{marketLabel}</strong>
         </p>
+        {input.country === WORLDWIDE_COUNTRY && (
+          <p className="muted">
+            搜索 {worldwideAcquisitionCountryNames.length}{' '}
+            个可选市场。官网核实企业和产品后自动入库，属地查不到可留空。
+          </p>
+        )}
         {multiCountry && (
           <details className="acq-selected-markets">
             <summary>查看已选名单</summary>

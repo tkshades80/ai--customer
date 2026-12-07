@@ -1163,6 +1163,14 @@
   display: block;
   overflow-wrap: anywhere;
 }
+.social-project-actions {
+  display: flex;
+  gap: 6px;
+}
+.social-project-error {
+  padding: 0 14px;
+  color: var(--color-danger, #a82929);
+}
 
 .social-dialog {
   position: fixed;

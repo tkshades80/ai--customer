@@ -298,29 +298,32 @@ export async function handleOutreach({
       const { question, subject = '', settings } = await readJson(request);
       if (typeof question !== 'string' || !question.trim() || question.length > 4000)
         throw fail(400, '请输入 1 至 4000 字的问题');
+      if (typeof subject !== 'string' || subject.length > 500) throw fail(400, '邮件主题过长');
+      const box = {
+        ...service.mailboxes.get(id),
+        ...(settings !== undefined && replySettings(settings)),
+      };
+      const answer = service.answerQuestion(box, question, service.now(), {
+        subject,
+        forDraft: true,
+      });
+      const basis = {
+        box,
+        mail: { subject },
+        question,
+        history: [],
+        sources: answer.draftSources || answer.sources,
+        answer,
+      };
       if (settings !== undefined) {
-        if (typeof subject !== 'string' || subject.length > 500) throw fail(400, '邮件主题过长');
-        const box = { ...service.mailboxes.get(id), ...replySettings(settings) };
-        const answer = service.answerQuestion(box, question, service.now(), {
-          subject,
-          forDraft: true,
-        });
         const signature = renderMailboxSignature(box);
         const businessCorrespondence =
           box.autoBusinessReplies &&
           !answer.parameterQuery &&
           !answer.sources?.length &&
           !requiresProductOrCommercialReview(subject + ' ' + question, box);
-        const basis = {
-          box,
-          mail: { subject },
-          question,
-          history: [],
-          sources: answer.draftSources || answer.sources || [],
-          answer,
-          businessCorrespondence,
-        };
-        const result = await composeMailDraft(service, basis, draftModel);
+        const draftBasis = { ...basis, businessCorrespondence };
+        const result = await composeMailDraft(service, draftBasis, draftModel);
         const automatic =
           box.replyMode === 'auto' &&
           !box.paused &&
@@ -330,7 +333,7 @@ export async function handleOutreach({
           !result.attachments?.length &&
           (answer.automatic || businessCorrespondence) &&
           result.sources.every((s) => answer.sources.includes(s)) &&
-          (await verifyGrounding(draftModel, basis, result));
+          (await verifyGrounding(draftModel, draftBasis, result));
         const decision =
           box.replyMode === 'manual' ? '业务员手动回复' : automatic ? '预计自动回复' : '需人工审核';
         const reason = result.needsManager
@@ -352,7 +355,18 @@ export async function handleOutreach({
           ...(result.attachments?.length ? { attachments: result.attachments } : {}),
         };
       }
-      return service.answerQuestion(service.mailboxes.get(id), question, service.now());
+      if (
+        answer.sources.length ||
+        answer.clarification ||
+        (!answer.draftSources?.length && !answer.searchVersions)
+      )
+        return { sources: answer.sources, reason: answer.reason };
+      if (!draftModel?.generate || !draftModel.name)
+        return { sources: [], reason: '未直接匹配到片段。配置邮件草稿模型后可进一步检索。' };
+      const result = await composeMailDraft(service, basis, draftModel, {
+        includeAttachments: false,
+      });
+      return { sources: result.sources, reason: result.sources.length ? '' : answer.reason };
     }
     if (!action && method === 'PUT') {
       const body = await readJson(request);

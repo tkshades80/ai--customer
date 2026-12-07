@@ -37,12 +37,37 @@ export interface AcquisitionDiscoverySource {
   job_id: string;
   discovered_at: string;
 }
+export type AcquisitionRewriteReason = 'market_fit' | 'duplicates' | 'productive' | 'low_yield';
+
 export interface SearchMetric {
+  outcome?: {
+    settled: boolean;
+    sourcesFiltered: number | null;
+    duplicates: number | null;
+    confirmedInserted: number | null;
+    businessMismatch: number | null;
+    missingEvidence: number | null;
+    collectionSucceeded: number | null;
+    collectionFailed: number | null;
+    collectionTimeout: number | null;
+    collectionForbidden: number | null;
+    providerFailed: number | null;
+    usage: {
+      searchCredits: number | null;
+      extractCalls: number | null;
+      extractCredits: number | null;
+      modelCalls: number | null;
+      modelInputTokens: number | null;
+      modelOutputTokens: number | null;
+    };
+  };
   paid_requests?: AcquisitionPaidRequest[];
   id: string;
   query: string;
   country: string;
   language?: string;
+  product?: string;
+  iteration?: { round: number; reason: AcquisitionRewriteReason };
   batch?: number;
   status: string;
   error?: string;
@@ -75,6 +100,7 @@ export interface DiscoveryQuery {
   country: string;
   query: string;
   language?: string;
+  product?: string;
   source_kind?: 'web' | 'directory' | 'social_post' | 'social_profile';
   directory_id?: string;
   family?: string;
@@ -134,6 +160,16 @@ export interface AcquisitionCurrentProgress {
   web_usage?: { web_extract_calls: number; web_extract_credits?: number };
 }
 export interface AcquisitionJob {
+  searchQueryGenerations?: {
+    country: string;
+    round: number;
+    reason?: AcquisitionRewriteReason;
+    queryCount: number;
+    requests?: AcquisitionPaidRequest[];
+    usage?: ResearchUsage;
+    pending?: boolean;
+    generating?: boolean;
+  }[];
   reason?: string;
   pendingPayment?: boolean;
   pendingCandidates?: {

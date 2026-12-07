@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
-import { acquisitionContinents, acquisitionMarkets } from '../domain/country-catalog';
+import {
+  acquisitionContinents,
+  acquisitionMarkets,
+  WORLDWIDE_COUNTRY,
+  WORLDWIDE_LABEL,
+} from '../domain/country-catalog';
 
 const marketGroups = [
   { label: '全部地区', countries: acquisitionMarkets.map((market) => market.value) },
@@ -15,7 +20,9 @@ export function AcquisitionCountryPicker({
   onChange: (countries: string[]) => void;
 }) {
   const [search, setSearch] = useState('');
-  const selectedSet = new Set(selected);
+  const worldwide = selected.includes(WORLDWIDE_COUNTRY);
+  const selectedMarkets = worldwide ? [] : selected;
+  const selectedSet = new Set(selectedMarkets);
   const value = search.trim().toLowerCase();
   const visible = acquisitionMarkets.filter((market) =>
     `${market.label} ${market.value} ${market.keywords || ''}`.toLowerCase().includes(value),
@@ -30,12 +37,24 @@ export function AcquisitionCountryPicker({
         <summary>
           选择国家或地区
           <span aria-live="polite">
-            {selected.length ? `已选 ${selected.length} 项` : '请选择'}
+            {worldwide
+              ? WORLDWIDE_LABEL
+              : selected.length
+                ? `已选 ${selected.length} 项`
+                : '请选择'}
           </span>
           <ChevronDown size={14} aria-hidden="true" />
         </summary>
         <div className="acq-product-browser">
           <div className="acq-direction-tabs acq-country-groups" role="group" aria-label="批量选择">
+            <button
+              type="button"
+              className={worldwide ? 'selected' : ''}
+              aria-pressed={worldwide}
+              onClick={() => onChange(worldwide ? [] : [WORLDWIDE_COUNTRY])}
+            >
+              {WORLDWIDE_LABEL}
+            </button>
             {marketGroups.map(({ label, countries }) => {
               const complete = countries.every((country) => selectedSet.has(country));
               return (
@@ -48,8 +67,8 @@ export function AcquisitionCountryPicker({
                     const group = new Set(countries);
                     onChange(
                       complete
-                        ? selected.filter((country) => !group.has(country))
-                        : [...new Set([...selected, ...countries])],
+                        ? selectedMarkets.filter((country) => !group.has(country))
+                        : [...new Set([...selectedMarkets, ...countries])],
                     );
                   }}
                 >
@@ -81,8 +100,8 @@ export function AcquisitionCountryPicker({
                     onChange={(event) =>
                       onChange(
                         event.target.checked
-                          ? [...selected, market.value]
-                          : selected.filter((country) => country !== market.value),
+                          ? [...selectedMarkets, market.value]
+                          : selectedMarkets.filter((country) => country !== market.value),
                       )
                     }
                   />

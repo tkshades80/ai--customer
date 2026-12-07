@@ -5,6 +5,7 @@ import type {
   AcquisitionJob,
   AcquisitionPaidRequest,
   AcquisitionReviewDecision,
+  SearchMetric,
   WebsiteCollectionAttempt,
 } from '../domain/types';
 import { countryFor, WORLDWIDE_COUNTRY, WORLDWIDE_LABEL } from '../domain/country-catalog';
@@ -42,6 +43,40 @@ const metricState: Record<string, string> = {
   interrupted: '服务中断',
   uncertain: '供应商请求待核对',
 };
+const recordedCount = (value?: number | null) => value ?? '未知';
+function SearchOutcome({ outcome }: { outcome?: SearchMetric['outcome'] }) {
+  if (!outcome) return null;
+  const { usage } = outcome;
+  return (
+    <>
+      <small>
+        业务不匹配 {recordedCount(outcome.businessMismatch)} · 经营证据不足{' '}
+        {recordedCount(outcome.missingEvidence)}
+      </small>
+      <small>
+        官网已取得正文 {recordedCount(outcome.collectionSucceeded)} · 官网抓取失败{' '}
+        {recordedCount(outcome.collectionFailed)}
+      </small>
+      <small>
+        超时 {recordedCount(outcome.collectionTimeout)} · HTTP 403{' '}
+        {recordedCount(outcome.collectionForbidden)} · 供应商失败请求{' '}
+        {recordedCount(outcome.providerFailed)}
+      </small>
+      <details>
+        <summary>实际消耗</summary>
+        <small>
+          搜索点数 {recordedCount(usage.searchCredits)} · 外部提取{' '}
+          {recordedCount(usage.extractCalls)} 次 / {recordedCount(usage.extractCredits)} 点
+        </small>
+        <small>
+          研究模型 {recordedCount(usage.modelCalls)} 次 · 输入{' '}
+          {recordedCount(usage.modelInputTokens)} / 输出 {recordedCount(usage.modelOutputTokens)}{' '}
+          token
+        </small>
+      </details>
+    </>
+  );
+}
 const countryStates = {
   queued: '待执行',
   running: '抓取中',
@@ -198,6 +233,7 @@ const acquisitionStages: Record<string, string> = {
   assessment: '保存并核对评估',
 };
 const paidKinds: Record<string, string> = {
+  model_search_queries: '搜索词生成与改写',
   web_search: '网页搜索',
   model_social_post: '核实原帖产品介绍',
   web_extract: '外部提取',
@@ -277,6 +313,13 @@ const requestErrors: Record<string, string> = {
   transport_unknown: '网络错误原因未知',
   response_unknown: '应答未知',
 };
+const rewriteReason = {
+  market_fit: '收窄业务词',
+  duplicates: '探索未收录的企业',
+  productive: '延伸有效词',
+  low_yield: '探索新组合',
+};
+
 function PaidRequests({ requests }: { requests?: AcquisitionPaidRequest[] }) {
   if (!requests?.length) return null;
   return (
@@ -1406,6 +1449,43 @@ function BatchProgressDetail({
           {(page) => <DetailRows rows={page} jobId={job.id} onResolved={refreshReview} />}
         </BatchDetailSection>
       )}
+      {!!job.searchQueryGenerations?.length && (
+        <BatchDetailSection
+          title={`搜索词生成与改写（${job.searchQueryGenerations.length} 次）`}
+          items={job.searchQueryGenerations}
+          pageSize={20}
+        >
+          {(page) => (
+            <ul>
+              {page.map(
+                ({ country, round, reason, queryCount, requests, usage, pending, generating }) => (
+                  <li key={country + ':' + round}>
+                    {country} · {round ? `第 ${round} 轮改词` : '生成首批搜索词'}
+                    {reason && <> · {rewriteReason[reason]}</>}
+                    {' · '}
+                    {generating
+                      ? '正在生成'
+                      : pending
+                        ? '应答待核对，沿用现有搜索词'
+                        : queryCount
+                          ? `${queryCount} 条可用`
+                          : '沿用现有搜索词'}
+                    {!!usage?.model_calls && (
+                      <small>
+                        {' '}
+                        模型请求 {usage.model_calls} · 输入 token{' '}
+                        {recordedCount(usage.input_tokens)} · 输出 token{' '}
+                        {recordedCount(usage.output_tokens)}
+                      </small>
+                    )}
+                    <PaidRequests requests={requests} />
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+        </BatchDetailSection>
+      )}
       {searchStats.length > 0 && (
         <BatchDetailSection
           title={`查看实际搜索词与产出（${searchStats.length} 次）`}
@@ -1444,6 +1524,12 @@ function BatchProgressDetail({
                             {metric.batch && <> · 第 {metric.batch} 批</>}
                             {metric.error ? ` · ${metric.error}` : ''}
                           </small>
+                          {metric.iteration && (
+                            <small>
+                              自动试跑第 {metric.iteration.round} 轮 ·{' '}
+                              {rewriteReason[metric.iteration.reason]}
+                            </small>
+                          )}
                           <PaidRequests requests={metric.paid_requests} />
                         </td>
                         <td>
@@ -1463,8 +1549,11 @@ function BatchProgressDetail({
                           <small>
                             待核实 {metric.review} · 排除 {metric.rejected} · 失败 {metric.failed}
                           </small>
+                          <SearchOutcome outcome={metric.outcome} />
                         </td>
-                        <td>{metric.inserted}</td>
+                        <td>
+                          {recordedCount(metric.outcome?.confirmedInserted ?? metric.inserted)}
+                        </td>
                         <td>
                           A {metric.ratings.A || 0} · B {metric.ratings.B || 0} · C{' '}
                           {metric.ratings.C || 0}
@@ -1476,7 +1565,7 @@ function BatchProgressDetail({
                 </table>
               </div>
               <p className="muted">
-                企业归入第一次发现它的搜索词；后续再次发现计入重复。尚未研究完的候选不参与评级效果判断。
+                企业归入第一次发现它的搜索词，后续再次发现计入重复。未知表示缺少可归属的记录。
               </p>
               <p className="muted">
                 新增目标只统计去重后实际写入并由客户主库读回确认的企业。A/B/C 表示初始开发顺序，
