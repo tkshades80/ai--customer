@@ -12,7 +12,7 @@ const target = {
   target_count: 1,
 };
 
-test('官网满 16 次才过评估门槛，后续每一段派发最多三分之一试跑', async (t) => {
+test('官网满 8 次才过评估门槛，后续每一段派发最多三分之一试跑', async (t) => {
   const dispatched = [];
   const generations = [];
   const jobs = new BatchJobs({
@@ -40,7 +40,7 @@ test('官网满 16 次才过评估门槛，后续每一段派发最多三分之�
       const siteCalls = dispatched.filter(
         ({ source_kind }) => !source_kind || source_kind === 'web',
       );
-      if (siteCalls.length === 25) jobs.stop(jobId);
+      if (siteCalls.length === 16) jobs.stop(jobId);
       return {
         candidates: [],
         filtered_sources: [{ url: 'https://directory.example/', reason: '第三方平台或目录' }],
@@ -57,16 +57,16 @@ test('官网满 16 次才过评估门槛，后续每一段派发最多三分之�
   );
   assert.equal(generations.length, 2);
   assert.equal(generations[0].seen, 0);
-  assert.equal(generations[1].seen, 16);
+  assert.equal(generations[1].seen, 8);
   assert.equal(generations[1].options.limit, 5);
   assert.equal(generations[1].options.feedback.reason, 'market_fit');
   const job = jobs.get(jobId);
   const detail = jobs.view(job);
   const searches = websiteSearchesForMarket(detail, 'Japan');
-  assert.equal(searches.length, 25);
-  assert.equal(dispatched.filter(({ iteration }) => iteration).length, 3);
+  assert.equal(searches.length, 16);
+  assert.equal(dispatched.filter(({ iteration }) => iteration).length, 2);
   let trials = 0;
-  for (const [index, metric] of searches.slice(16).entries()) {
+  for (const [index, metric] of searches.slice(8).entries()) {
     if (metric.iteration) {
       trials++;
       assert.deepEqual(metric.iteration, { round: 1, reason: 'market_fit' });
@@ -92,22 +92,22 @@ test('采集失败和未判定候选不会触发改词，重复发现可以触�
       researched: 1,
       ...extra,
     }));
-  const denied = records(16);
+  const denied = records(8);
   const rows = denied.map(({ id }) => ({
     search_id: id,
     operation_id: 'op-' + id,
     result: 'failed',
     collection_attempts: [{ status: 'failed', http_status: 403 }],
   }));
-  assert.deepEqual(assessSearchIteration({ rows }, target, denied), { through: 16 });
-  assert.equal(assessSearchIteration({ rows: rows.slice(0, 15) }, target, denied), null);
-  assert.equal(assessSearchIteration({ rows }, target, denied.slice(0, 15)), null);
-  const repeated = records(16, { duplicates: 1, queued: 0, researched: 0 });
+  assert.deepEqual(assessSearchIteration({ rows }, target, denied), { through: 8 });
+  assert.equal(assessSearchIteration({ rows: rows.slice(0, 7) }, target, denied), null);
+  assert.equal(assessSearchIteration({ rows }, target, denied.slice(0, 7)), null);
+  const repeated = records(8, { duplicates: 1, queued: 0, researched: 0 });
   assert.equal(assessSearchIteration({ rows: [] }, target, repeated).reason, 'duplicates');
 });
 
 test('试跑只提升同产品、同供应商和相近预算下的有效查询', () => {
-  const searches = Array.from({ length: 16 }, (_, index) => ({
+  const searches = Array.from({ length: 8 }, (_, index) => ({
     id: 'comparison-' + index,
     country: 'Japan',
     query: 'candidate ' + index,

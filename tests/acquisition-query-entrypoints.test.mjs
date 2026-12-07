@@ -162,7 +162,7 @@ test('全球任务为每个现有市场保留首次评估与试跑机会', () =>
       const queries = adaptive.filter(
         (entry) => entry.country === country && !isSocialSearch(entry),
       );
-      assert.ok(queries.length >= 19, country);
+      assert.ok(queries.length >= 11, country);
       if (product)
         assert.ok(
           queries.every(({ query }) => query.includes(product)),
@@ -178,7 +178,7 @@ test('全球任务为每个现有市场保留首次评估与试跑机会', () =>
     query_mode: 'auto',
   });
   const plan = unifiedSearchPlan(norway, undefined, { adaptive: true });
-  assert.ok(plan.filter((entry) => !isSocialSearch(entry)).length >= 19);
+  assert.ok(plan.filter((entry) => !isSocialSearch(entry)).length >= 11);
 });
 
 test('全球任务停止时尚未派发的市场在下轮仍可执行', async (t) => {

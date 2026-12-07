@@ -672,7 +672,7 @@ test('两国立即获客和异国定时轮次并行，同国互斥，新增企�
       const websiteSearches = job.searchStats.filter(({ source_kind }) => source_kind === 'web');
       if (expected.length) assert.equal(websiteSearches.length, 4);
       else {
-        assert.ok(websiteSearches.length >= 19);
+        assert.ok(websiteSearches.length >= 11);
         assert.equal(
           new Set(websiteSearches.map(({ query }) => query)).size,
           websiteSearches.length,

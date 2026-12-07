@@ -1,7 +1,7 @@
 import { productTerms } from '../src/domain/acquisition-products.mjs';
 import { searchOutcomes } from './search-outcomes.mjs';
 
-export const rewriteSampleSize = 16;
+export const rewriteSampleSize = 8;
 export const rewriteQueryLimit = 5;
 const comparableMeters = [
   'searchCredits',
