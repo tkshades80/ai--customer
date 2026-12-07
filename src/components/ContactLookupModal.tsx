@@ -180,6 +180,9 @@ export function ContactLookupModal({
                   </button>
                   <p className="muted">
                     {formatBeijingTime(item.created_at)} · 服务商 {item.provider}
+                    {item.connectionName &&
+                      item.connectionName !== item.provider &&
+                      ' · ' + item.connectionName}
                   </p>
                 </li>
               ))}
@@ -189,7 +192,12 @@ export function ContactLookupModal({
         {job && (
           <section className="directory-pending">
             <h3>按公司查看结果</h3>
-            <p className="muted">服务商 {job.providerName}</p>
+            <p className="muted">
+              服务商 {job.providerName}
+              {job.connectionName &&
+                job.connectionName !== job.providerName &&
+                ' · ' + job.connectionName}
+            </p>
             <p role="status">
               {job.items.filter((item) => item.status !== 'queued').length}/{job.items.length}{' '}
               家已处理

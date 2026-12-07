@@ -1,4 +1,5 @@
 import { directoryChannel, sourceLink } from './contact-directory.mjs';
+import { readWebsiteBytes, requestPublicWebsite, websiteUrl } from './branding.mjs';
 import { domainKey } from './website-identity.mjs';
 
 const api = 'https://api.hunter.io/v2/';
@@ -189,8 +190,118 @@ async function apolloCandidates(key, { domain, market }, fetchImpl) {
   return [...found.values()].sort((a, b) => Number(b.purchasing) - Number(a.purchasing));
 }
 
+export function gatewayBaseUrl(value) {
+  const url = typeof value === 'string' && value.length <= 500 ? websiteUrl(value.trim()) : null;
+  if (!url || url.search || url.hash)
+    throw fail(400, '请填写公网 HTTPS 网关基础地址，地址不含查询参数或锚点');
+  return url.href.replace(/\/+$/, '');
+}
+
+export function requestContactGateway(url, { apiKey, payload }) {
+  const body = payload ? JSON.stringify(payload) : undefined;
+  return requestPublicWebsite(url, AbortSignal.timeout(15000), {
+    accept: 'application/json',
+    method: body ? 'POST' : 'GET',
+    body,
+    requestHeaders: {
+      Authorization: 'Bearer ' + apiKey,
+      ...(body
+        ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
+        : {}),
+    },
+    async handleResponse(response) {
+      if (response.statusCode !== 200) {
+        response.destroy();
+        return { status: response.statusCode };
+      }
+      const data = JSON.parse((await readWebsiteBytes(response, 256 * 1024)).toString('utf8'));
+      return { status: response.statusCode, data };
+    },
+  });
+}
+
+async function gatewayRequest(env, endpoint, transport, payload) {
+  const url = new URL(gatewayBaseUrl(env.CONTACT_GATEWAY_URL) + '/' + endpoint);
+  let result;
+  try {
+    result = await transport(url, { apiKey: env.CONTACT_GATEWAY_KEY, payload });
+  } catch (error) {
+    throw fail(
+      502,
+      error.code === 'WEBSITE_NOT_PUBLIC'
+        ? '网关地址无法通过公网校验'
+        : '兼容 HTTP 服务暂时无法连接，请检查地址后重试',
+    );
+  }
+  if (result.status === 401 || result.status === 403) throw fail(409, '兼容 HTTP 服务认证失败');
+  if (result.status === 402 || result.status === 429)
+    throw fail(429, '兼容 HTTP 服务额度不足或请求受限');
+  if (result.status !== 200) throw fail(502, '兼容 HTTP 服务返回异常，请检查协议和地址');
+  return result.data;
+}
+
+async function gatewaySearch(env, { domain, market }, transport) {
+  const data = await gatewayRequest(env, 'search', transport, {
+    domain,
+    jobTitles: titles.split(','),
+    limit: 5,
+  });
+  if (data?.domain !== domain || !Array.isArray(data.contacts) || data.contacts.length > 5)
+    throw fail(502, '兼容 HTTP 服务返回的域名或联系人格式不符合协议');
+  const found = new Map();
+  for (const row of data.contacts) {
+    const name = short(row?.name);
+    const title = short(row?.title);
+    const purchasing = procurement.test(title);
+    if (!name || (!purchasing && !executive.test(title))) continue;
+    const address = directoryChannel('email', row.email, market)?.value;
+    const email = address?.split('@').at(-1) === domain ? address : '';
+    const phone = directoryChannel('phone', row.phone, market)?.value;
+    const linkedin = directoryChannel('linkedin', row.linkedin, market)?.value;
+    const verification = ['valid', 'accept_all', 'unknown', 'invalid', 'disposable'].includes(
+      row.verification,
+    )
+      ? row.verification
+      : 'unknown';
+    const sources = [
+      ...new Set(
+        (Array.isArray(row.sources) ? row.sources : [])
+          .slice(0, 10)
+          .map(sourceLink)
+          .filter(Boolean),
+      ),
+    ].slice(0, 5);
+    const key = email || linkedin || name + ':' + title;
+    if (!found.has(key))
+      found.set(key, {
+        name,
+        title,
+        email,
+        phone,
+        linkedin,
+        verification,
+        sources,
+        purchasing,
+        inferred: row.inferred === true,
+      });
+  }
+  return [...found.values()].sort((a, b) => Number(b.purchasing) - Number(a.purchasing));
+}
+
 // Adapters own credentials and translate provider responses into contact candidates.
 export const contactProviders = {
+  http: {
+    label: '兼容 HTTP',
+    fields: [],
+    configured: (env) => Boolean(env.CONTACT_GATEWAY_URL && env.CONTACT_GATEWAY_KEY),
+    async check(env, _fetchImpl, transport = requestContactGateway) {
+      const data = await gatewayRequest(env, 'health', transport);
+      if (data?.ok !== true) throw fail(502, '兼容 HTTP 服务健康检查返回异常');
+      return { plan: '', credits: null, searches: null };
+    },
+    search: (env, company, _fetchImpl, transport = requestContactGateway) =>
+      gatewaySearch(env, company, transport),
+  },
   apollo: {
     label: 'Apollo',
     fields: [['APOLLO_API_KEY', 'Apollo API Key', true]],
@@ -229,15 +340,6 @@ export const activeContactProvider = (env) =>
   env[contactProviderSetting]?.trim() || defaultContactProvider;
 export const contactProviderName = (id) =>
   Object.hasOwn(contactProviders, id) ? contactProviders[id].label : id;
-
-export function contactProviderStatus(env) {
-  const provider = activeContactProvider(env);
-  return {
-    provider,
-    configured:
-      Object.hasOwn(contactProviders, provider) && contactProviders[provider].configured(env),
-  };
-}
 
 export function requireContactProvider(env, id = activeContactProvider(env)) {
   if (!Object.hasOwn(contactProviders, id)) throw fail(409, '此联系人查询服务商暂不可用');

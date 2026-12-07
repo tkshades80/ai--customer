@@ -1,11 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { contactHandoffFormat } from '../src/domain/contact-directory.mjs';
 import { ContactDirectory } from './contact-directory.mjs';
-import {
-  activeContactProvider,
-  contactProviderName,
-  requireContactProvider,
-} from './contact-providers.mjs';
+import { contactProviderName } from './contact-providers.mjs';
+import { resolveContactConnection } from './contact-connections.mjs';
 import { domainKey } from './website-identity.mjs';
 
 const batchLimit = 100;
@@ -105,12 +102,13 @@ function describeJob(job) {
 }
 
 export class ContactResearch {
-  constructor(library, { getEnv, fetchImpl, reviewWebsite, isMaintaining }) {
+  constructor(library, { getEnv, fetchImpl, gatewayRequest, reviewWebsite, isMaintaining }) {
     this.directory = new ContactDirectory(library);
     this.db = library.db;
     this.scope = library.scope;
     this.getEnv = getEnv;
     this.fetchImpl = fetchImpl;
+    this.gatewayRequest = gatewayRequest;
     this.reviewWebsite = reviewWebsite;
     this.isMaintaining = isMaintaining;
     this.db.exec(
@@ -144,18 +142,28 @@ export class ContactResearch {
         json_extract(data,'$.items[0].message') AS message,
         json_extract(data,'$.items[0].provider') AS attempted,
         json_extract(data,'$.provider') AS selected,
-        json_extract(data,'$.providerName') AS providerName
+        json_extract(data,'$.providerName') AS providerName,
+        json_extract(data,'$.connectionName') AS connectionName
       FROM hunter_contact_jobs WHERE scope=? AND id IN (SELECT value FROM json_each(?))`,
         )
         .all(this.scope, JSON.stringify(ids))
-        .map(({ id, status, message, attempted, selected, providerName }) => {
+        .map(({ id, status, message, attempted, selected, providerName, connectionName }) => {
           const provider = attempted || legacyAttempt(selected, { status, message });
           return [
             id,
             {
               status,
               message,
-              ...(provider ? { provider: providerName || contactProviderName(provider) } : {}),
+              ...(provider
+                ? {
+                    provider: [
+                      providerName || contactProviderName(provider),
+                      connectionName !== providerName && connectionName,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                  }
+                : {}),
             },
           ];
         }),
@@ -169,8 +177,9 @@ export class ContactResearch {
       )
       .all(this.scope, customer || '', customer || '')
       .map(({ data }) => JSON.parse(data))
-      .map(({ id, created_at, items, confirmed, provider, providerName }) => ({
+      .map(({ id, created_at, items, confirmed, provider, providerName, connectionName }) => ({
         provider: providerName || contactProviderName(provider || legacyProvider),
+        connectionName,
         id,
         created_at,
         confirmed: Boolean(confirmed),
@@ -194,12 +203,10 @@ export class ContactResearch {
       );
   }
 
-  submit(ids, scope, id = randomUUID()) {
+  submit(ids, scope, id = randomUUID(), connectionId) {
     if (scope !== undefined && scope !== this.scope)
       throw fail(409, '客户库已切换，请刷新客户页面后重试');
-    const env = this.getEnv();
-    const provider = activeContactProvider(env);
-    requireContactProvider(env, provider);
+    const connection = resolveContactConnection(this.getEnv(), connectionId);
     if (
       !Array.isArray(ids) ||
       !ids.length ||
@@ -213,8 +220,10 @@ export class ContactResearch {
     });
     const job = {
       id,
-      provider,
-      providerName: contactProviderName(provider),
+      provider: connection.provider,
+      providerName: connection.adapter.label,
+      connectionId: connection.id,
+      connectionName: connection.name,
       created_at: new Date().toISOString(),
       items,
     };
@@ -225,7 +234,7 @@ export class ContactResearch {
 
   retry(id) {
     const job = this.get(id);
-    requireContactProvider(this.getEnv(), job.provider || legacyProvider);
+    resolveContactConnection(this.getEnv(), job.connectionId, job.provider || legacyProvider);
     if (job.confirmed || job.items.some(({ status }) => status === 'queued'))
       throw fail(409, '请在批次执行结束、确认前重试');
     for (const item of job.items) {
@@ -297,15 +306,18 @@ export class ContactResearch {
           item.status = 'skipped';
           item.message = '公司官网缺失或已变更，请核实官网后重新发起查询';
         } else {
-          const env = this.getEnv();
-          const provider = job.provider || legacyProvider;
-          const adapter = requireContactProvider(env, provider);
+          const { env, provider, adapter } = resolveContactConnection(
+            this.getEnv(),
+            job.connectionId,
+            job.provider || legacyProvider,
+          );
           item.provider = provider;
           this.write(job);
           const people = await adapter.search(
             env,
             { domain: host, market: lead.market },
             this.fetchImpl,
+            this.gatewayRequest,
           );
           let website;
           try {

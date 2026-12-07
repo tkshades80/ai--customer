@@ -27,7 +27,11 @@ import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligi
 import { BrandingCache } from './branding-cache.mjs';
 import { validateHunterGrades } from './acquisition-hunter.mjs';
 import { ContactResearch } from './contact-research.mjs';
-import { contactProviderStatus, requireContactProvider } from './contact-providers.mjs';
+import {
+  activeContactConnectionId,
+  contactConnectionStatus,
+  resolveContactConnection,
+} from './contact-connections.mjs';
 import {
   ContactDirectory,
   contactFileBytes,
@@ -179,6 +183,7 @@ export function createApp({
   brandingOptions,
   localMailInspection,
   readContactWebsite,
+  contactGatewayRequest,
   whatsappOptions,
 } = {}) {
   const publicOrigin = env.PUBLIC_ORIGIN;
@@ -271,6 +276,7 @@ export function createApp({
       recordTargetCountry: (id, country) => library().recordTargetCountry(id, country),
       isMaintaining,
       onOutreachChange: () => wakeAutomaticOutreach(),
+      contactConnectionId: () => activeContactConnectionId(connections.environment()),
     }));
   let acquisitionReviews;
   const reviews = () =>
@@ -844,15 +850,22 @@ export function createApp({
           }
           throw new ApiError(405, '不支持此邮件回流设置操作');
         }
+        if (url.pathname === '/api/v1/connections/contact-lookup') {
+          if (request.method === 'GET')
+            return json(response, 200, connections.contactConnections());
+          if (request.method === 'POST')
+            return json(response, 200, connections.contactConnections(await readJson(request)));
+          throw new ApiError(405, '不支持此联系人连接操作');
+        }
         if (
           url.pathname === '/api/v1/connections/contact-lookup/check' &&
           request.method === 'POST'
         ) {
-          const env = connections.environment();
-          const adapter = requireContactProvider(env);
+          const id = url.searchParams.get('id') ?? undefined;
+          const { env, adapter } = resolveContactConnection(connections.environment(), id);
           return json(response, 200, {
             provider: adapter.label,
-            ...(await adapter.check(env, fetchImpl)),
+            ...(await adapter.check(env, fetchImpl, contactGatewayRequest)),
           });
         }
         if (url.pathname === '/api/v1/connections') {
@@ -1225,7 +1238,7 @@ export function createApp({
           const manager = contactLookup();
           if (!id && request.method === 'GET')
             return json(response, 200, {
-              ...contactProviderStatus(connections.environment()),
+              ...contactConnectionStatus(connections.environment()),
               jobs: manager.list(url.searchParams.get('customer')),
             });
           if (!id && request.method === 'POST') {
@@ -1433,7 +1446,7 @@ export function createApp({
         if (url.pathname === `${prefix}/status` && request.method === 'GET')
           return json(response, 200, {
             ...provider.info,
-            contactLookupConfigured: contactProviderStatus(connections.environment()).configured,
+            contactLookupConfigured: contactConnectionStatus(connections.environment()).configured,
           });
         if (
           url.pathname === `${prefix}/jobs` &&
@@ -1832,6 +1845,7 @@ export function createApp({
     (contactResearch ??= new ContactResearch(library(), {
       getEnv: () => connections.environment(),
       fetchImpl,
+      gatewayRequest: contactGatewayRequest,
       isMaintaining,
       reviewWebsite: (lead, names) =>
         reviewWebsiteContacts(lead, provider.savedContactEvidence(lead), readContactWebsite, names),
@@ -1866,7 +1880,12 @@ export function createApp({
         .leads[0];
       if (hasNamedProcurementEmail(decorated, manager.directory.view(lead).owners))
         return '已有可通过商务邮箱联系的采购负责人';
-      manager.submit([lead.id], library().scope, item.hunter_id);
+      manager.submit(
+        [lead.id],
+        library().scope,
+        item.hunter_id,
+        item.connection_id === '' ? null : (item.connection_id ?? undefined),
+      );
     });
   };
   const startBackground = () => {

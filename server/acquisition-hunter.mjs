@@ -18,13 +18,20 @@ export class AcquisitionHunterDispatch {
     this.scope = scope;
     db.exec(`CREATE TABLE IF NOT EXISTS acquisition_hunter_dispatch(
       scope TEXT NOT NULL, acquisition_id TEXT NOT NULL, record_id TEXT NOT NULL,
-      hunter_id TEXT NOT NULL, domain TEXT NOT NULL, state TEXT NOT NULL, message TEXT,
+      hunter_id TEXT NOT NULL, domain TEXT NOT NULL, state TEXT NOT NULL, message TEXT, connection_id TEXT,
       PRIMARY KEY(scope,acquisition_id,record_id)
     );
     CREATE INDEX IF NOT EXISTS acquisition_hunter_pending ON acquisition_hunter_dispatch(scope,state);`);
+    if (
+      !db
+        .prepare('PRAGMA table_info(acquisition_hunter_dispatch)')
+        .all()
+        .some(({ name }) => name === 'connection_id')
+    )
+      db.exec('ALTER TABLE acquisition_hunter_dispatch ADD COLUMN connection_id TEXT');
   }
 
-  capture({ id, input }, row) {
+  capture({ id, input }, row, connectionId) {
     if (!input.hunter_grades?.length || row.result !== 'inserted' || !row.record_id) return;
     let message;
     if (
@@ -39,7 +46,7 @@ export class AcquisitionHunterDispatch {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO acquisition_hunter_dispatch
-      (scope,acquisition_id,record_id,hunter_id,domain,state,message) VALUES(?,?,?,?,?,?,?)`,
+      (scope,acquisition_id,record_id,hunter_id,domain,state,message,connection_id) VALUES(?,?,?,?,?,?,?,?)`,
       )
       .run(
         this.scope,
@@ -49,6 +56,7 @@ export class AcquisitionHunterDispatch {
         row.domain || '',
         message ? 'skipped' : 'pending',
         message || null,
+        message ? null : connectionId() || '',
       );
   }
 

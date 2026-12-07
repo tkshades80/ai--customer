@@ -8,6 +8,9 @@ import { seedCustomers } from '../tests/helpers/customer-library.mjs';
 
 export const demoKey = 'hunter-local-acceptance';
 export const demoApolloKey = 'apollo-local-acceptance';
+export const demoGatewayKey = 'gateway-local-acceptance';
+export const gatewayBase = 'https://gateway.example.net/v1';
+export const secondHunterKey = 'hunter-second-local-acceptance';
 const accounts = [
   { id: 'harbour', company: 'Harbour Blinds', domain: 'harbour.example.net', country: 'Australia' },
   { id: 'cove', company: 'Cove Awnings', domain: 'cove.example.net', country: 'New Zealand' },
@@ -90,6 +93,8 @@ export async function startHunterAcceptance(
   );
   const calls = [];
   const apolloCalls = [];
+  const hunterKeys = [];
+  const gatewayCalls = [];
   const app = createApp({
     env,
     ...(acquisition
@@ -154,6 +159,40 @@ export async function startHunterAcceptance(
       : {}),
     brandingOptions: { discover: async () => ({ candidates: [] }) },
     readContactWebsite: async (url) => ({ html: pages[url.href] || '' }),
+    contactGatewayRequest: async (url, { apiKey, payload }) => {
+      if (url.hostname !== 'gateway.example.net' || apiKey !== demoGatewayKey)
+        return { status: 401 };
+      if (url.pathname === '/v1/health' && !payload) return { status: 200, data: { ok: true } };
+      if (
+        url.pathname !== '/v1/search' ||
+        !payload.jobTitles.includes('CEO') ||
+        payload.limit !== 5
+      )
+        return { status: 400 };
+      const { domain } = payload;
+      gatewayCalls.push(domain);
+      const contacts =
+        domain === 'harbour.example.net'
+          ? [
+              {
+                name: 'Alex Reeves',
+                title: 'Procurement Director',
+                email: 'alex@harbour.example.net',
+                verification: 'valid',
+              },
+            ]
+          : domain === 'cove.example.net'
+            ? [
+                {
+                  name: 'Morgan Wilson',
+                  title: 'Head of Procurement',
+                  email: 'morgan@cove.example.net',
+                  verification: 'valid',
+                },
+              ]
+            : [];
+      return { status: 200, data: { domain, contacts } };
+    },
     fetchImpl: async (url, options) => {
       if (url.hostname === 'api.apollo.io') {
         if (options.headers['X-API-KEY'] !== demoApolloKey)
@@ -220,7 +259,7 @@ export async function startHunterAcceptance(
       }
       if (url.hostname !== 'api.hunter.io') throw Error('Unexpected fixture request');
       const key = options.headers['X-API-KEY'];
-      if (key !== demoKey)
+      if (key !== demoKey && key !== secondHunterKey)
         return Response.json({ errors: [{ id: 'unauthorized' }] }, { status: 401 });
       if (url.pathname === '/v2/account')
         return Response.json({
@@ -229,6 +268,7 @@ export async function startHunterAcceptance(
       if (url.pathname !== '/v2/domain-search') throw Error('Unexpected Hunter fixture path');
       const domain = url.searchParams.get('domain');
       calls.push(domain);
+      hunterKeys.push(key);
       await delay(100);
       if (domain === 'willow.example.net' && calls.filter((value) => value === domain).length === 1)
         return Response.json({ errors: [{ id: 'quota_exceeded' }] }, { status: 429 });
@@ -289,6 +329,8 @@ export async function startHunterAcceptance(
     url: 'http://127.0.0.1:' + env.PORT,
     calls,
     apolloCalls,
+    gatewayCalls,
+    hunterKeys,
     close: async () => {
       await app.shutdown();
       await rm(tmp, { recursive: true, force: true });

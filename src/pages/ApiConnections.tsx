@@ -22,7 +22,7 @@ import {
 import { PageHeading } from '../components/PageHeading';
 import { Badge } from '../components/ui';
 import { useWorkspace } from '../app/WorkspaceProvider';
-import { contactLookup } from '../services/contactDirectory';
+import { ContactConnectionSettingsPanel } from '../components/ContactConnectionSettingsPanel';
 import { connectionsApi } from '../services/acquisition';
 import { leadLibrary } from '../services/leadLibrary';
 import type { ConnectionSettings, WebSearchConnectionInput } from '../domain/types';
@@ -47,13 +47,6 @@ const connectionViews = [
   { id: 'mail-return', label: '邮件回流', icon: Mail },
 ];
 const groups = [
-  {
-    title: '联系人查询服务',
-    icon: UsersRound,
-    view: 'contact-lookup',
-    prefix: 'CONTACT_LOOKUP_',
-    detail: '按已核实的公司官网查找采购负责人、高管和工作邮箱。',
-  },
   {
     title: '企业研究 · 大语言模型',
     icon: Sparkles,
@@ -112,11 +105,9 @@ export function ApiConnections() {
   const searchRowSequence = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [contactLookupStatus, setContactLookupStatus] = useState('');
+
   const fields = settings ? connectionFormFields(settings, form) : [];
-  const lookupProviders = settings?.contactLookup?.providers || [];
-  const lookupDraft = fields.find(({ key }) => key === 'CONTACT_LOOKUP_PROVIDER')?.value;
-  const lookupFields = lookupProviders.find(({ value }) => value === lookupDraft)?.fields || [];
+
   const searchRows: SearchConnectionDraft[] =
     searchDraft ??
     settings?.webSearchConnections.map(({ id, provider, baseUrl }) => ({
@@ -127,7 +118,6 @@ export function ApiConnections() {
     })) ??
     [];
   function accept(value: ConnectionSettings) {
-    setContactLookupStatus('');
     setSettings(value);
     setForm(createConnectionForm());
     setSearchDraft(null);
@@ -156,7 +146,7 @@ export function ApiConnections() {
       setBusy(false);
     }
   }
-  const showConnectionForm = !['customs', 'mail-return'].includes(view.id);
+  const showConnectionForm = !['customs', 'mail-return', 'contact-lookup'].includes(view.id);
   useEffect(() => {
     if (!settings && showConnectionForm) void load();
   }, [showConnectionForm]);
@@ -182,27 +172,6 @@ export function ApiConnections() {
       notify('API 配置已保存');
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存失败');
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function checkContactLookup() {
-    setBusy(true);
-    setError('');
-    setContactLookupStatus('');
-    try {
-      const result = await contactLookup.check();
-      const balance =
-        result.credits !== null
-          ? '剩余积分 ' + result.credits
-          : result.searches !== null
-            ? '剩余搜索额度 ' + result.searches
-            : '';
-      setContactLookupStatus(
-        [result.provider + ' 连接成功', result.plan, balance].filter(Boolean).join(' · '),
-      );
-    } catch (err) {
-      setError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -403,23 +372,6 @@ export function ApiConnections() {
               </button>
             </section>
           )}
-          {view.id === 'contact-lookup' && settings && (
-            <div className="directory-actions">
-              <button
-                type="button"
-                className="btn secondary"
-                onClick={() => void checkContactLookup()}
-                disabled={
-                  busy ||
-                  !settings.contactLookup?.configured ||
-                  lookupDraft !== settings.contactLookup.provider
-                }
-              >
-                测试已保存的连接
-              </button>
-              {contactLookupStatus && <span role="status">{contactLookupStatus}</span>}
-            </div>
-          )}
           {settings &&
             groups
               .filter((group) => group.view === view.id)
@@ -436,18 +388,13 @@ export function ApiConnections() {
                     {fields
                       .filter(
                         (field) =>
-                          (field.key.startsWith(group.prefix) ||
-                            (group.view === 'contact-lookup' &&
-                              lookupFields.includes(field.key))) &&
+                          field.key.startsWith(group.prefix) &&
                           field.key !== 'RESEARCH_MODEL_REASONING_EFFORT',
                       )
                       .map((field) => {
                         const editing = form.editingSecrets.includes(field.key);
                         const showMask = field.secret && field.configured && !editing;
-                        const options =
-                          field.key === 'CONTACT_LOOKUP_PROVIDER'
-                            ? lookupProviders
-                            : providerOptions[field.key];
+                        const options = providerOptions[field.key];
                         return (
                           <div className="connection-field" key={field.key}>
                             <label htmlFor={field.key} className="connection-field-label">
@@ -589,6 +536,8 @@ export function ApiConnections() {
           ) : (
             <CustomsConnectionPage />
           )
+        ) : view.id === 'contact-lookup' ? (
+          <ContactConnectionSettingsPanel />
         ) : view.id === 'mail-return' ? (
           <MailTrackingSettings />
         ) : (

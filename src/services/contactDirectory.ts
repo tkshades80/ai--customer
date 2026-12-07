@@ -104,6 +104,7 @@ export const contactDirectory = {
 
 export type ContactLookupJob = {
   providerName: string;
+  connectionName?: string;
   id: string;
   created_at: string;
   items: {
@@ -133,14 +134,51 @@ export type ContactLookupHistory = {
     created_at: string;
     companies: string[];
     provider: string;
+    connectionName?: string;
     total: number;
     completed: number;
     confirmed: boolean;
   }[];
 };
+export type ContactConnectionSettings = {
+  activeId: string | null;
+  providers: { value: string; label: string }[];
+  connections: {
+    id: string;
+    name: string;
+    provider: string;
+    baseUrl?: string;
+    maskedKey: string;
+    disabled: boolean;
+  }[];
+};
+
+type ContactConnectionCommand =
+  | { action: 'add'; provider: string; name: string; apiKey: string; baseUrl: string }
+  | { action: 'activate' | 'disable'; id: string };
+
+async function contactConnectionRequest(command?: ContactConnectionCommand) {
+  const response = await fetch(
+    '/api/v1/connections/contact-lookup',
+    command && {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(command),
+    },
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '联系人查询连接操作失败');
+  return data as ContactConnectionSettings;
+}
+
 export const contactLookup = {
-  async check() {
-    const response = await fetch('/api/v1/connections/contact-lookup/check', { method: 'POST' });
+  connections: () => contactConnectionRequest(),
+  saveConnection: (command: ContactConnectionCommand) => contactConnectionRequest(command),
+  async check(id: string) {
+    const query = new URLSearchParams({ id });
+    const response = await fetch('/api/v1/connections/contact-lookup/check?' + query, {
+      method: 'POST',
+    });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '联系人服务连接测试失败');
     return data as {

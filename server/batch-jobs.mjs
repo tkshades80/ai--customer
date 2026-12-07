@@ -243,6 +243,7 @@ export class BatchJobs {
     acquisitionWorkflowFor,
     assertAutomaticIdentityIntegrity = () => {},
     onOutreachChange = () => {},
+    contactConnectionId = () => null,
     recoveryIntervalMs = 15000,
     isMaintaining = () => false,
   }) {
@@ -286,6 +287,7 @@ export class BatchJobs {
     this.provider = provider;
     this.scope = scope || provider;
     this.hunterDispatch = new AcquisitionHunterDispatch(this.db, this.scope);
+    this.contactConnectionId = contactConnectionId;
     this.identityVersion = identityVersion;
     this.acquisitionWorkflowFor = acquisitionWorkflowFor;
     this.assertAutomaticIdentityIntegrity = assertAutomaticIdentityIntegrity;
@@ -1632,7 +1634,7 @@ export class BatchJobs {
         const country = countryFor(output.research?.actual_country) || countryFor(record.market);
         if (country) acceptedRow.actual_country = country.name;
       }
-      this.hunterDispatch.capture(job, acceptedRow);
+      this.hunterDispatch.capture(job, acceptedRow, this.contactConnectionId);
       if (output.paid_requests?.length) acceptedRow.paid_requests = output.paid_requests;
       if (output.web_usage && (job.batch || output.web_usage.web_extract_calls))
         acceptedRow.web_usage = output.web_usage;

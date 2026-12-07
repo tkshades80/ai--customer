@@ -5,9 +5,14 @@ import {
   activeContactProvider,
   contactProviders,
   contactProviderSetting,
-  contactProviderStatus,
   defaultContactProvider,
 } from './contact-providers.mjs';
+import {
+  contactConnectionStatus,
+  contactConnectionView,
+  contactRegistryKey,
+  updateContactConnections,
+} from './contact-connections.mjs';
 import { documentModelConfig } from './product-documents.mjs';
 import {
   acquisitionConfig,
@@ -110,6 +115,8 @@ export class ApiConnections {
           this.mailTrackingRecipients = stored.mailTrackingRecipients;
         for (const [key] of fields)
           if (typeof stored[key] === 'string') this.saved[key] = stored[key];
+        if (typeof stored[contactRegistryKey] === 'string')
+          this.saved[contactRegistryKey] = stored[contactRegistryKey];
         if (typeof stored.WEB_SEARCH_CONNECTIONS === 'string')
           this.saved.WEB_SEARCH_CONNECTIONS = stored.WEB_SEARCH_CONNECTIONS;
       } catch (error) {
@@ -140,12 +147,14 @@ export class ApiConnections {
     return {
       provider: 'native',
       contactLookup: {
-        ...contactProviderStatus(env),
-        providers: Object.entries(contactProviders).map(([value, { label, fields }]) => ({
-          value,
-          label,
-          fields: fields.map(([key]) => key),
-        })),
+        ...contactConnectionStatus(env),
+        providers: Object.entries(contactProviders)
+          .filter(([, { fields }]) => fields.length)
+          .map(([value, { label, fields }]) => ({
+            value,
+            label,
+            fields: fields.map(([key]) => key),
+          })),
       },
       webSearchProvider: config.webSearchProvider,
       researchModelProvider: config.researchModelProvider,
@@ -187,6 +196,11 @@ export class ApiConnections {
     const cleared = body.clear ?? [];
     if (!Array.isArray(cleared) || cleared.some((key) => !known.has(key)))
       throw fail('包含不支持的配置项');
+    if (
+      this.saved[contactRegistryKey] &&
+      [...Object.keys(body.values), ...cleared].some((key) => contactConnectionFields.has(key))
+    )
+      throw fail('请在联系人查询连接列表中管理服务商');
     const next = { ...this.saved };
     const current = this.environment();
     for (const [key, value] of Object.entries(body.values)) {
@@ -219,7 +233,7 @@ export class ApiConnections {
     const merged = { ...this.base, ...next };
     if (
       Object.hasOwn(body.values, contactProviderSetting) &&
-      !Object.hasOwn(contactProviders, activeContactProvider(merged))
+      !contactProviders[activeContactProvider(merged)]?.fields?.length
     )
       throw fail('此联系人查询服务商暂不可用');
     if (
@@ -236,6 +250,18 @@ export class ApiConnections {
     this.persist(next, this.mailTracking);
     this.saved = next;
     return this.view();
+  }
+
+  contactConnections(command) {
+    if (command !== undefined) {
+      const next = {
+        ...this.saved,
+        [contactRegistryKey]: updateContactConnections(this.environment(), command),
+      };
+      this.persist(next, this.mailTracking);
+      this.saved = next;
+    }
+    return contactConnectionView(this.environment(), maskConnectionSecret);
   }
 
   saveMailTracking(settings) {

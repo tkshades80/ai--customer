@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { AcquisitionHunterDispatch } from '../server/acquisition-hunter.mjs';
 import { contactProviders } from '../server/contact-providers.mjs';
 import { ContactResearch } from '../server/contact-research.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hasNamedProcurementEmail } from '../server/contact-directory.mjs';
-import { startHunterAcceptance, demoKey, demoApolloKey } from '../scripts/acceptance-hunter.mjs';
+import {
+  startHunterAcceptance,
+  demoKey,
+  demoApolloKey,
+  demoGatewayKey,
+  gatewayBase,
+  secondHunterKey,
+} from '../scripts/acceptance-hunter.mjs';
 
 test('Hunter 按企业处理结果，失败项可重试，核实后只写入正确档案', async (t) => {
   const app = await startHunterAcceptance();
@@ -322,4 +330,125 @@ test('已排队的联系人查询沿用原服务商，旧记录仍显示来源',
   const history = manager.summaries(['legacy', 'legacy-skipped']);
   assert.equal(history.get('legacy').provider, 'Hunter');
   assert.equal(history.get('legacy-skipped').provider, undefined);
+});
+
+test('多连接按账户锁定，兼容 HTTP 通过统一查询，停用只影响新查询', async (t) => {
+  const app = await startHunterAcceptance();
+  t.after(app.close);
+  const root = app.url + '/api/v1/';
+  const config = 'connections/contact-lookup';
+  const jobs = 'leads/contact-lookup';
+  async function call(path, body, status = 200, method = body === undefined ? 'GET' : 'POST') {
+    const response = await fetch(root + path, {
+      method,
+      ...(body === undefined
+        ? {}
+        : {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  }
+  async function settled(id) {
+    for (let count = 0; count < 150; count++) {
+      const job = await call(jobs + '/' + id);
+      if (job.items.every(({ status }) => status !== 'queued')) return job;
+      await delay(25);
+    }
+    assert.fail('联系人任务未完成');
+  }
+  const add = async (provider, name, apiKey, baseUrl) => {
+    const result = await call(config, { action: 'add', provider, name, apiKey, baseUrl });
+    assert.ok(!JSON.stringify(result).includes(apiKey));
+    return result.connections.find((connection) => connection.name === name).id;
+  };
+  const set = (action, id) => call(config, { action, id });
+  const start = (ids) => call(jobs, { ids }, 202);
+  await call(
+    config,
+    {
+      action: 'add',
+      provider: 'http',
+      name: '本机',
+      apiKey: demoGatewayKey,
+      baseUrl: 'https://127.0.0.1',
+    },
+    400,
+  );
+
+  const first = await add('hunter', 'Hunter 一组', demoKey);
+  const second = await add('hunter', 'Hunter 二组', secondHunterKey);
+  const gateway = await add('http', '验收网关', demoGatewayKey, gatewayBase);
+  assert.equal(
+    (await call(config + '/check?id=' + gateway, undefined, 200, 'POST')).provider,
+    '兼容 HTTP',
+  );
+  await set('activate', first);
+  const old = await start(['cove']);
+  await set('activate', second);
+  assert.equal((await settled(old.id)).items[0].status, 'failed');
+  await set('disable', first);
+  await call(jobs + '/' + old.id + '/retry', undefined, 202, 'POST');
+  const retried = await settled(old.id);
+  assert.equal(retried.connectionName, 'Hunter 一组');
+  assert.equal(retried.items[0].status, 'found');
+  const afterSwitch = await settled((await start(['harbour'])).id);
+  assert.equal(afterSwitch.connectionName, 'Hunter 二组');
+  assert.deepEqual(app.hunterKeys, [demoKey, demoKey, secondHunterKey]);
+
+  await set('activate', gateway);
+  const batch = await settled((await start(['harbour', 'cove', 'plain'])).id);
+  assert.equal(batch.connectionName, '验收网关');
+  assert.deepEqual(
+    batch.items.map(({ status, people }) => [status, people.map(({ email }) => email)]),
+    [
+      ['found', ['alex@harbour.example.net']],
+      ['found', ['morgan@cove.example.net']],
+      ['no_result', []],
+    ],
+  );
+  assert.deepEqual(app.gatewayCalls, [
+    'harbour.example.net',
+    'cove.example.net',
+    'plain.example.net',
+  ]);
+  await set('disable', gateway);
+  assert.equal((await call(config)).activeId, null);
+  await call(jobs, { ids: ['cove'] }, 409);
+});
+
+test('获客补查在入库时记录连接，等待派发期间切换连接不会改写原选择', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE acquisition_hunter_dispatch(
+      scope TEXT NOT NULL, acquisition_id TEXT NOT NULL, record_id TEXT NOT NULL,
+      hunter_id TEXT NOT NULL, domain TEXT NOT NULL, state TEXT NOT NULL, message TEXT,
+      PRIMARY KEY(scope,acquisition_id,record_id)
+    )`);
+    const queue = new AcquisitionHunterDispatch(db, 'local');
+    let active = 'original-account';
+    queue.capture(
+      { id: 'run', input: { hunter_grades: ['A'] } },
+      {
+        result: 'inserted',
+        record_id: 'firm',
+        domain: 'example.net',
+        handoff: { identity_verified: true },
+        assessment: { grade: 'A' },
+      },
+      () => active,
+    );
+    active = 'other-account';
+    const used = [];
+    queue.dispatch((item) => {
+      used.push(item.connection_id);
+    });
+    assert.deepEqual(used, ['original-account']);
+    assert.equal(queue.forJob('run')[0].state, 'queued');
+  } finally {
+    db.close();
+  }
 });
