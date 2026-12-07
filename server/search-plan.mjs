@@ -232,6 +232,7 @@ export function regionalSearchAfter(job) {
       query,
       searchRegion: region,
       ...(previous.language ? { language: previous.language } : {}),
+      ...(previous.product ? { product: previous.product } : {}),
     };
 }
 

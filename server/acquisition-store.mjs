@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { domainKey } from './website-identity.mjs';
+import { websitePrimaryLanguage } from './search-query-generation.mjs';
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { exclusionDecision } from './exclusion-decision.mjs';
 import { identityIntegrityCode, identityIntegrityMessage } from './acquisition-subject.mjs';
@@ -90,6 +91,11 @@ export class AcquisitionStore {
       COALESCE(json_extract(data,'$.recordVerifiedAt'),json_extract(data,'$.updatedAt'),
         json_extract(data,'$.createdAt'),'') DESC, id DESC
     ) WHERE json_extract(data,'$.state')='completed'`);
+    this.db
+      .exec(`CREATE INDEX IF NOT EXISTS acquisition_market_language_sources ON acquisition_operations(
+      json_extract(data,'$.scope'), json_extract(data,'$.research.actual_country'),
+      json_extract(data,'$.recordVerifiedAt') DESC, id DESC
+    ) WHERE json_extract(data,'$.state')='completed' AND json_extract(data,'$.recordVerifiedAt') IS NOT NULL`);
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS company_identities(scope TEXT NOT NULL, record_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope, record_id))',
     );
@@ -459,6 +465,40 @@ export class AcquisitionStore {
       .get(this.scope, id);
     if (!row) return null;
     return verify ? this.verifiedPageSnapshot({ id, data: row.data }) : JSON.parse(row.data);
+  }
+  marketWebsiteLanguages(country) {
+    const records = this.db
+      .prepare(
+        `SELECT json_extract(data,'$.source_url') AS source,
+        json_extract(data,'$.collection_attempts') AS attempts
+      FROM acquisition_operations
+      WHERE json_extract(data,'$.scope')=? AND json_extract(data,'$.research.actual_country')=?
+        AND json_extract(data,'$.state')='completed' AND json_extract(data,'$.recordVerifiedAt') IS NOT NULL
+      ORDER BY json_extract(data,'$.recordVerifiedAt') DESC, id DESC LIMIT 24`,
+      )
+      .all(this.scope, country);
+    const siteLanguages = new Map();
+    const snapshot = this.db.prepare(`SELECT
+        substr(coalesce(json_extract(data,'$.raw_content'),json_extract(data,'$.content')),1,8192) AS html
+      FROM acquisition_page_snapshots WHERE scope=? AND id=? AND status='ok'`);
+    for (const { source, attempts } of records) {
+      const domain = domainKey(source);
+      if (!domain || !attempts || siteLanguages.has(domain)) continue;
+      for (const attempt of JSON.parse(attempts)
+        .filter(
+          ({ status, final_url, snapshot_id }) =>
+            status === 'ok' && typeof snapshot_id === 'string' && domainKey(final_url) === domain,
+        )
+        .slice(0, 2)) {
+        const language = websitePrimaryLanguage(
+          snapshot.get(this.scope, attempt.snapshot_id)?.html,
+        );
+        if (!language) continue;
+        siteLanguages.set(domain, language);
+        break;
+      }
+    }
+    return [...siteLanguages.values()];
   }
   reviewResponse(conditionsKey, domain, requestKey) {
     const row = this.db

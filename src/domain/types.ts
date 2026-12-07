@@ -61,6 +61,7 @@ export interface SearchMetric {
   query: string;
   country: string;
   language?: string;
+  product?: string;
   batch?: number;
   status: string;
   error?: string;
@@ -93,6 +94,7 @@ export interface DiscoveryQuery {
   country: string;
   query: string;
   language?: string;
+  product?: string;
   source_kind?: 'web' | 'directory' | 'social_post' | 'social_profile';
   directory_id?: string;
   family?: string;

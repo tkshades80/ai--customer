@@ -248,6 +248,7 @@ export function createApp({
       scope: acquisitionScope(),
       directoryFor: (...args) => provider.directoryFor(...args),
       discover: (...args) => provider.discover(...args),
+      generateSearchQueries: (...args) => provider.generateSearchQueries(...args),
       research: (...args) => provider.research(...args),
       status: (id) => provider.status(id),
       discoveryReady: (id) => provider.discoveryReady(id),
