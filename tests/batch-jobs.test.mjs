@@ -245,7 +245,7 @@ test('明确排除只保留统计明细，终态清除待处理候选', async ()
     research: async () => ({
       outcome: 'rejected',
       reason: '产品不匹配',
-      research: { ok: false, reason: '产品不匹配' },
+      research: { ok: false, product_match: 'not_matched', reason: '产品不匹配' },
       research_usage: usage,
     }),
   });
@@ -265,6 +265,7 @@ test('明确排除只保留统计明细，终态清除待处理候选', async ()
         operation_id: `${job.id}-1`,
         result: 'rejected',
         reason: '产品不匹配',
+        business_mismatch: true,
         research_usage: usage,
       },
     ]);

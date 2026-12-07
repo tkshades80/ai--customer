@@ -243,8 +243,7 @@ test('搜索预览按范围生成实际查询，全球不把范围标签发给�
       query: '"zip screens" supplier United States',
       language: 'en',
     });
-    const supported =
-      'US AU CA GB SG MY NZ TH VN AE ZA GH PH PL NL DE IT BE BR CL AR CO MX KR JP'.split(' ');
+    const supported = acquisitionMarkets.map(({ value }) => countryFor(value).code);
     assert.deepEqual(
       [...new Set(global.map(({ country }) => countryFor(country)?.code))].sort(),
       supported.sort(),
@@ -359,8 +358,14 @@ test('单国重复计划改为全球后按新范围到期，保留时区及原�
   });
   const queries = [];
   const fetchImpl = async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (
+      url === 'https://api.deepseek.com/responses' &&
+      body.text?.format?.name === 'acquisition_search_queries'
+    )
+      return Response.json({ output_text: JSON.stringify({ queries: [] }) });
     assert.equal(url, 'https://api.tavily.com/search');
-    queries.push(JSON.parse(options.body).query);
+    queries.push(body.query);
     return Response.json({ results: [] });
   };
   await withApp(
@@ -391,15 +396,22 @@ test('单国重复计划改为全球后按新范围到期，保留时区及原�
       };
       const plan = await api('schedules', request);
       assert.equal(plan.nextRunAt, '2030-01-01T14:00:00.000Z');
-      const run = async () => {
+      const run = async (stopAfterMarket) => {
         t.mock.timers.tick(15000);
         const {
           schedules: [plan],
         } = await api('schedules?summary=1');
         let job;
-        for (let i = 0; i < 200; i++) {
+        const deadline = performance.now() + 45_000;
+        while (performance.now() < deadline) {
           job = await api('jobs/' + plan.lastJobId);
-          if (job.status !== 'running') break;
+          if (['partial', 'completed', 'paused'].includes(job.status)) break;
+          if (
+            job.status === 'running' &&
+            stopAfterMarket &&
+            job.searchStats.some(({ country }) => country === stopAfterMarket)
+          )
+            await api('jobs/' + job.id + '/stop', {});
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
         assert.equal(job.status, 'partial');
@@ -426,7 +438,7 @@ test('单国重复计划改为全球后按新范围到期，保留时区及原�
       assert.equal(edited.lastJob.input.country, 'United States');
 
       t.mock.timers.setTime(Date.parse('2030-01-02T13:59:50Z'));
-      const second = await run();
+      const second = await run('Canada');
       assert.notEqual(second.id, first.id);
       assert.equal(second.input.country, 'worldwide');
       assert.match(queries[0], /United States/i);

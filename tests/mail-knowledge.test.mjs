@@ -93,3 +93,88 @@ test('邮箱试问只引用现行的已选审核资料，核对、撤回及切�
   k.save({ ...p, status: 'archived' });
   assert.equal(ask().sources.length, 0);
 });
+test('搜索测试和自动回复试答从已保存的邮箱范围引用同一份资料', async (t) => {
+  const { handleOutreach } = await import('../server/outreach-api.mjs');
+  const { MaterialLibrary } = await import('../server/materials.mjs');
+  const { randomUUID } = await import('node:crypto');
+  const knowledge = new ProductKnowledge();
+  t.after(() => knowledge.close());
+  const library = new MaterialLibrary(knowledge);
+  const boxById = {};
+  const expected = {
+    north: ['HB+医疗轨道+含售价.md', 'The ZX-01 hospital track has an aluminium core.'],
+    south: ['South rail specification.md', 'The ZX-01 hospital track has a stainless steel core.'],
+  };
+  for (const [id, [file, value]] of Object.entries(expected)) {
+    const { id: productId, documentId } = await library.upload({
+      name: file,
+      bytes: Buffer.from(value),
+      key: randomUUID(),
+      mode: 'asset_only',
+    });
+    const revision = library.edit(productId, {
+      version: 1,
+      sourceFacts: [{ documentId, location: '正文', text: value }],
+    });
+    library.edit(productId, { version: revision.version, status: 'approved', approvedBy: 'QA' });
+    boxById[id] = { knowledgeProductIds: [productId], website: 'https://example.test' };
+  }
+  boxById.empty = { knowledgeProductIds: [], website: 'https://example.test' };
+  const settings = (box) => ({
+    ...box,
+    replyMode: 'review',
+    autoBusinessReplies: false,
+    draftPersona: '',
+  });
+  const service = {
+    mailboxes: { get: (id) => boxById[id], list: () => Object.values(boxById) },
+    answerQuestion: (...args) => answerMailQuestion(knowledge, ...args),
+    isMaintaining: () => false,
+    now: Date.now,
+  };
+  const draftModel = {
+    name: 'local fixture',
+    generate: async (messages) => {
+      const { evidence } = JSON.parse(messages[1].content);
+      return JSON.stringify({
+        coverage: evidence.length ? 'answered' : 'unanswered',
+        language: 'en',
+        body: evidence[0]?.value || '',
+        managerNote: 'I will check this with my manager.',
+        sourceIndexes: evidence.length ? [0] : [],
+        originalIndexes: [],
+      });
+    },
+  };
+  const ask = (id, withSettings, query) =>
+    handleOutreach({
+      request: { method: 'POST' },
+      url: new URL('https://example.test/api/v1/outreach/mailboxes/' + id + '/preview'),
+      service,
+      readJson: async () => ({
+        question: 'Can you tell me what alloy you use?',
+        ...query,
+        ...(withSettings && { settings: settings(boxById[id]) }),
+      }),
+      draftModel,
+    });
+  for (const [id, expectation] of Object.entries(expected)) {
+    const reply = await ask(id, true);
+    const search = await ask(id, false);
+    assert.deepEqual(
+      reply.sources.map((source) => [source.file, source.value]),
+      [expectation],
+    );
+    assert.deepEqual(search.sources, reply.sources);
+    const withSubject = await ask(id, false, {
+      question: 'What material is it made of?',
+      subject: 'ZX-01',
+    });
+    assert.deepEqual(
+      withSubject.sources.map((source) => [source.file, source.value]),
+      [expectation],
+    );
+  }
+  assert.deepEqual((await ask('empty', false)).sources, []);
+  assert.deepEqual((await ask('empty', true)).sources, []);
+});

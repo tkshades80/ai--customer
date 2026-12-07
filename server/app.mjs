@@ -71,6 +71,10 @@ import { listFollowupTasks, readFollowupTask } from './followup-task-view.mjs';
 import { readCustomerTimeline, timelineOriginal } from './customer-timeline.mjs';
 import { searchPlan, unifiedSearchPlan } from './search-plan.mjs';
 import {
+  WORLDWIDE_COUNTRY,
+  worldwideAcquisitionCountryNames,
+} from '../src/domain/country-catalog.ts';
+import {
   describePlatformFilters,
   readPlatformFilters,
   savePlatformFilters,
@@ -265,6 +269,7 @@ export function createApp({
       scope: acquisitionScope(),
       directoryFor: (...args) => provider.directoryFor(...args),
       discover: (...args) => provider.discover(...args),
+      generateSearchQueries: (...args) => provider.generateSearchQueries(...args),
       research: (...args) => provider.research(...args),
       status: (id) => provider.status(id),
       discoveryReady: (id) => provider.discoveryReady(id),
@@ -1076,9 +1081,22 @@ export function createApp({
           const input = validateInput({ ...(await readJson(request)), query_mode: 'auto' });
           const filters = provider.identityVersion ? readPlatformFilters(jobs().db) : undefined;
           const plan = (target) =>
-            provider.identityVersion ? unifiedSearchPlan(target, filters) : searchPlan(target);
-          if (input.market_countries.length <= 1)
-            return json(response, 200, { queries: plan(input) });
+            provider.identityVersion
+              ? unifiedSearchPlan(target, filters, { adaptive: true })
+              : searchPlan(target);
+          if (input.market_countries.length <= 1) {
+            const queries = plan(input);
+            return json(
+              response,
+              200,
+              input.country === WORLDWIDE_COUNTRY
+                ? {
+                    queries: queries.slice(0, worldwideAcquisitionCountryNames.length),
+                    totalQueries: queries.length,
+                  }
+                : { queries },
+            );
+          }
           const first = [],
             extra = [];
           const extraLimit = Math.max(0, 100 - input.market_countries.length);

@@ -1139,7 +1139,7 @@ export class OutreachService {
     const identityValues = (keys) =>
       [...keys].map((key) => key.replace(/^(company|domain|email):/, ''));
     const policy = this.followUps.policy();
-    const mailboxes = this.mailboxes.list().map((m) => ({
+    const mailboxes = this.mailboxes.list({ withBusinessNote: !!c.acquisitionSource }).map((m) => ({
       ...m,
       sequenceReady: sequenceReady(policy, m),
       workload: history.filter(
@@ -1863,6 +1863,7 @@ export class OutreachService {
           v.mailboxId === m.id && ['accepted', 'sending', 'unknown', 'failed'].includes(v.status),
       );
     if (
+      m.dailyLimit !== 0 &&
       history.filter((v) => day(v.sentAt || v.attemptedAt || v.createdAt) === day(this.now()))
         .length >= m.dailyLimit
     )

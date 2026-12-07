@@ -156,6 +156,13 @@ export async function handleWhatsApp({ env, request, response, url, getInbox, re
     const id = store.saveProject(input);
     return reply({ project: store.projects(user, true).find((p) => p.id === id) });
   }
+  const deleteProject = /^projects\/(\d+)\/delete$/.exec(path);
+  if (deleteProject && method === 'POST') {
+    adminOnly(user);
+    const input = await body();
+    store.deleteProject(integer(deleteProject[1]), integer(input?.version));
+    return reply({ ok: true });
+  }
   const media = /^threads\/(\d+)\/media\/(\d+)(?:\/(retry|preview))?$/.exec(path);
   if (media) {
     const thread = integer(media[1]),

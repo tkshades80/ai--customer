@@ -106,6 +106,8 @@ export function createAcquisitionProvider({
     assessmentHistory: (...args) => service().assessmentHistory(...args),
     directoryFor: (...args) => service().directoryFor?.(...args),
     discover: (...args) => service().discover(...args),
+    generateSearchQueries: (input, options) =>
+      service().generateSearchQueries?.(input, { ...options, isMaintaining }),
     research: (input, item, options) =>
       service().research(input, item, {
         ...options,

@@ -9,6 +9,7 @@ export function MaterialSearchTest() {
     [box, setBox] = useState('');
   const [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(false),
+    [subject, setSubject] = useState(''),
     [question, setQuestion] = useState(''),
     [error, setError] = useState('');
   const [result, setResult] = useState<{ reason: string; sources: ReplySource[] } | null>(null);
@@ -37,7 +38,7 @@ export function MaterialSearchTest() {
       setResult(
         await outreachApi('/mailboxes/' + encodeURIComponent(box) + '/preview', {
           method: 'POST',
-          body: JSON.stringify({ question: question.trim() }),
+          body: JSON.stringify({ question: question.trim(), subject: subject.trim() }),
         }),
       );
     } catch (e) {
@@ -75,6 +76,20 @@ export function MaterialSearchTest() {
               </option>
             ))}
           </select>
+          <small>使用此邮箱在「邮件中心 → 自动回复」中已保存的引用资料。</small>
+        </label>
+        <label>
+          邮件主题（选填）
+          <input
+            maxLength={500}
+            placeholder="例如邮件主题中的型号或货号"
+            disabled={busy}
+            value={subject}
+            onChange={(e) => {
+              setSubject(e.target.value);
+              setResult(null);
+            }}
+          />
         </label>
         <label>
           测试问题

@@ -17,7 +17,6 @@ import {
 import acquisition from '../src/data/acquisition.json' with { type: 'json' };
 import { isAllProductScope } from '../src/domain/acquisition-products.mjs';
 import {
-  acquisitionCountryNames,
   countryFor,
   excludedAcquisitionCountryCodes,
   WORLDWIDE_COUNTRY,
@@ -149,6 +148,9 @@ actual_country 记录官网经营主体的总部、注册地或主要经营地�
           assessmentFormat +
           '\n' +
           scopeInstructions +
+          (target.country === WORLDWIDE_COUNTRY
+            ? '\n本次不限国家。属地和销售区域只按官网原文记录。无法确认属地时，继续核实企业主体和产品。'
+            : '') +
           (page.fallback_only
             ? '\n这些页面是从同一官网补取的正文。分别提取企业客群、商用成品供货和企业实际所在地证据。官网原文明示供应、制造或定制窗饰时，保留 window treatments、window coverings、commercial drapery 等完整经营描述及对应的成品事实。不要将销售范围、生产地或电话号码当作企业所在地。'
             : '') +
@@ -773,13 +775,17 @@ export function parseCompanyResearch(
     isExcludedAcquisitionLocation(name),
   );
   const subjectHeadOffice =
-    restrictedEvidence && headOffices.size === 1 ? headOffices.values().next().value : null;
-  const locationReview = restrictedEvidence && evidenceCountries.size > 1 && !subjectHeadOffice;
-  const conflictingMarket = marketConflict || locationReview;
+    (allMarkets || restrictedEvidence) && headOffices.size === 1
+      ? headOffices.values().next().value
+      : null;
+  const locationConflict =
+    (allMarkets || restrictedEvidence) && evidenceCountries.size > 1 && !subjectHeadOffice;
+  const locationReview = !allMarkets && locationConflict;
+  const conflictingMarket = marketConflict || locationConflict;
   const actual_country =
     subjectHeadOffice?.name ||
     (conflictingMarket ? null : evidenceMarket?.name || (!countryFor(reported) ? reported : null));
-  const markets = allMarkets ? acquisitionCountryNames : target.market_countries || [];
+  const markets = allMarkets ? [] : target.market_countries || [];
   // A model field backed only by a location quote cannot exclude a market.
   function namesCountry(fact) {
     const country = countryFor(fact.value);
