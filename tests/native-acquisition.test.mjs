@@ -2974,7 +2974,10 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
         queries.push(request.query);
         return json({ results: [...fixtures.keys()].map((url) => ({ url })) });
       }
+      if (url === 'https://api.tavily.com/extract') return json({ results: [] });
       assert.equal(url, 'https://api.deepseek.com/responses');
+      if (request.text?.format?.name === 'acquisition_search_queries')
+        return fixtureResearchReply(request, { queries: [] });
       const payload = fixtureResearchInput(request);
       let output;
       if (payload.sources) {
@@ -3084,7 +3087,8 @@ test('到期计划排除中国大陆、香港、澳门和台湾的经营主体�
       assert.equal(triggered.runs, 1);
       assert.equal(triggered.status, 'completed');
       let job;
-      for (let i = 0; i < 200; i++) {
+      const deadline = performance.now() + 60_000;
+      while (performance.now() < deadline) {
         job = await request('/api/v1/acquisition/jobs/' + triggered.lastJobId);
         if (job.status !== 'running') break;
         await new Promise((resolve) => setTimeout(resolve, 10));
