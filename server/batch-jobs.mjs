@@ -11,6 +11,7 @@ import {
   unifiedExecutionVersion,
   unifiedSearchPlan,
 } from './search-plan.mjs';
+import { recordsBusinessMismatch, searchOutcomes } from './search-outcomes.mjs';
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { countryTarget, validateCountryScope } from './search-target.mjs';
 import {
@@ -1622,6 +1623,8 @@ export class BatchJobs {
             ? 'collection_failed'
             : 'missing_evidence';
       }
+      if (acceptedRow.result === 'rejected' && output.research)
+        acceptedRow.business_mismatch = recordsBusinessMismatch(output.research);
       if (output.collection_gaps) acceptedRow.collection_gaps = output.collection_gaps;
       if (output.research_trace) acceptedRow.research_trace = output.research_trace;
       if (written) {
@@ -2171,6 +2174,7 @@ export class BatchJobs {
       countries: [...new Set(job.searchStats.map(({ country }) => country).filter(Boolean))],
       languages: [...new Set(job.searchStats.map(({ language }) => language).filter(Boolean))],
     };
+    const outcomes = !summary && job.searchStats?.length ? searchOutcomes(job) : undefined;
     return {
       ...job,
       ...(summary
@@ -2181,6 +2185,14 @@ export class BatchJobs {
             searchStats: undefined,
             current: undefined,
             pendingSearch: undefined,
+          }
+        : {}),
+      ...(outcomes
+        ? {
+            searchStats: job.searchStats.map((metric) => ({
+              ...metric,
+              outcome: outcomes.get(metric.id),
+            })),
           }
         : {}),
       pendingPayment: !summary && this.hasPendingPayment(job),

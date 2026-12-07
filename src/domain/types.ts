@@ -35,6 +35,27 @@ export interface AcquisitionDiscoverySource {
   discovered_at: string;
 }
 export interface SearchMetric {
+  outcome?: {
+    settled: boolean;
+    sourcesFiltered: number | null;
+    duplicates: number | null;
+    confirmedInserted: number | null;
+    businessMismatch: number | null;
+    missingEvidence: number | null;
+    collectionSucceeded: number | null;
+    collectionFailed: number | null;
+    collectionTimeout: number | null;
+    collectionForbidden: number | null;
+    providerFailed: number | null;
+    usage: {
+      searchCredits: number | null;
+      extractCalls: number | null;
+      extractCredits: number | null;
+      modelCalls: number | null;
+      modelInputTokens: number | null;
+      modelOutputTokens: number | null;
+    };
+  };
   paid_requests?: AcquisitionPaidRequest[];
   id: string;
   query: string;

@@ -5,6 +5,7 @@ import type {
   AcquisitionJob,
   AcquisitionPaidRequest,
   AcquisitionReviewDecision,
+  SearchMetric,
   WebsiteCollectionAttempt,
 } from '../domain/types';
 import { countryFor, WORLDWIDE_COUNTRY, WORLDWIDE_LABEL } from '../domain/country-catalog';
@@ -34,6 +35,40 @@ const metricState: Record<string, string> = {
   interrupted: '服务中断',
   uncertain: '供应商请求待核对',
 };
+const recordedCount = (value?: number | null) => value ?? '未知';
+function SearchOutcome({ outcome }: { outcome?: SearchMetric['outcome'] }) {
+  if (!outcome) return null;
+  const { usage } = outcome;
+  return (
+    <>
+      <small>
+        业务不匹配 {recordedCount(outcome.businessMismatch)} · 经营证据不足{' '}
+        {recordedCount(outcome.missingEvidence)}
+      </small>
+      <small>
+        官网已取得正文 {recordedCount(outcome.collectionSucceeded)} · 官网抓取失败{' '}
+        {recordedCount(outcome.collectionFailed)}
+      </small>
+      <small>
+        超时 {recordedCount(outcome.collectionTimeout)} · HTTP 403{' '}
+        {recordedCount(outcome.collectionForbidden)} · 供应商失败请求{' '}
+        {recordedCount(outcome.providerFailed)}
+      </small>
+      <details>
+        <summary>实际消耗</summary>
+        <small>
+          搜索点数 {recordedCount(usage.searchCredits)} · 外部提取{' '}
+          {recordedCount(usage.extractCalls)} 次 / {recordedCount(usage.extractCredits)} 点
+        </small>
+        <small>
+          研究模型 {recordedCount(usage.modelCalls)} 次 · 输入{' '}
+          {recordedCount(usage.modelInputTokens)} / 输出 {recordedCount(usage.modelOutputTokens)}{' '}
+          token
+        </small>
+      </details>
+    </>
+  );
+}
 const countryStates = {
   queued: '待执行',
   running: '抓取中',
@@ -1435,8 +1470,11 @@ function BatchProgressDetail({
                           <small>
                             待核实 {metric.review} · 排除 {metric.rejected} · 失败 {metric.failed}
                           </small>
+                          <SearchOutcome outcome={metric.outcome} />
                         </td>
-                        <td>{metric.inserted}</td>
+                        <td>
+                          {recordedCount(metric.outcome?.confirmedInserted ?? metric.inserted)}
+                        </td>
                         <td>
                           A {metric.ratings.A || 0} · B {metric.ratings.B || 0} · C{' '}
                           {metric.ratings.C || 0}
@@ -1448,7 +1486,7 @@ function BatchProgressDetail({
                 </table>
               </div>
               <p className="muted">
-                企业归入第一次发现它的搜索词；后续再次发现计入重复。尚未研究完的候选不参与评级效果判断。
+                企业归入第一次发现它的搜索词，后续再次发现计入重复。未知表示缺少可归属的记录。
               </p>
               <p className="muted">
                 新增目标只统计去重后实际写入并由客户主库读回确认的企业。A/B/C 表示初始开发顺序，
