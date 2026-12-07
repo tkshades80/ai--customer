@@ -420,7 +420,7 @@ function normalize(input, previous) {
     draftPersona: text(value.draftPersona ?? '', 2000, false, true),
     autoBusinessReplies: replyMode === 'auto' && value.autoBusinessReplies === true,
     priority: integer(value.priority ?? 100, 0, 10000),
-    dailyLimit: integer(value.dailyLimit ?? 50, 0, 500),
+    dailyLimit: integer(value.dailyLimit ?? 50, 0, Number.MAX_SAFE_INTEGER),
     intervalSeconds: integer(value.intervalSeconds ?? 60, 5, 86400),
     paused,
     sendingEnabled: false,

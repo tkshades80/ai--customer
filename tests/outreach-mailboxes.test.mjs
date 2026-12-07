@@ -415,7 +415,9 @@ test('batch import is atomic, enforces case-insensitive uniqueness, and validate
   assert.equal(registry.list().length, 0);
   assert.equal(existsSync(path), false);
   for (const patch of [
-    { dailyLimit: 501 },
+    { dailyLimit: -1 },
+    { dailyLimit: 0.5 },
+    { dailyLimit: Number.MAX_SAFE_INTEGER + 1 },
     { intervalSeconds: 4 },
     { intervalSeconds: 86401 },
     { smtp: { ...smtp, host: 'attacker.example' } },
@@ -433,6 +435,15 @@ test('batch import is atomic, enforces case-insensitive uniqueness, and validate
   for (const intervalSeconds of [5, 29, 86400]) {
     const saved = await registry.save({ ...settings, intervalSeconds, clientPassword: secret });
     assert.equal(saved.intervalSeconds, intervalSeconds);
+  }
+});
+
+test('邮箱保存和重启读取高额发送上限与不限额度', async (t) => {
+  const { registry, config } = fixture(t);
+  await registry.save({ ...settings, clientPassword: secret });
+  for (const dailyLimit of [5000, 9000, 0]) {
+    assert.equal((await registry.save({ id: settings.id, dailyLimit })).dailyLimit, dailyLimit);
+    assert.equal(new OutreachMailboxes(config).get(settings.id).dailyLimit, dailyLimit);
   }
 });
 

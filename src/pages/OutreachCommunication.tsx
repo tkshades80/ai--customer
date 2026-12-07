@@ -489,7 +489,7 @@ function MailboxEditor({
               name="dailyLimit"
               type="number"
               min="0"
-              max="500"
+              step="1"
               defaultValue={mailbox?.dailyLimit ?? 50}
               required
             />
