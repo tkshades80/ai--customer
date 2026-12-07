@@ -162,7 +162,20 @@ for (const failure of ['schedule', 'job'])
       open();
       assert.equal(service.campaign('a').deleteRequestedAt, requested);
 
-      await service.tick();
+      const woken = [];
+      const wake = () => {
+        // Bound re-entry so the regression fails by assertion without exhausting memory.
+        if (woken.length < 8) {
+          const index = woken.push(null) - 1;
+          woken[index] = service.tick();
+        }
+      };
+      jobs.onOutreachChange = wake;
+      plans.onOutreachChange = wake;
+      const tick = service.tick();
+      await tick;
+      assert.equal(woken.length, 2);
+      assert.ok(woken.every((pending) => pending === tick));
       assert.ok(service.campaign('a').deletedAt);
       assert.equal(service.campaign('a').deletionError, '');
       assert.equal(jobs.get(a.id).input.auto_first_touch, false);
