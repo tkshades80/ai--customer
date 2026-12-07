@@ -5,7 +5,7 @@ import { contactProviders } from '../server/contact-providers.mjs';
 import { ContactResearch } from '../server/contact-research.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hasNamedProcurementEmail } from '../server/contact-directory.mjs';
-import { startHunterAcceptance, demoKey } from '../scripts/acceptance-hunter.mjs';
+import { startHunterAcceptance, demoKey, demoApolloKey } from '../scripts/acceptance-hunter.mjs';
 
 test('Hunter 按企业处理结果，失败项可重试，核实后只写入正确档案', async (t) => {
   const app = await startHunterAcceptance();
@@ -40,7 +40,10 @@ test('Hunter 按企业处理结果，失败项可重试，核实后只写入正�
   assert.deepEqual(connection, {
     provider: 'hunter',
     configured: false,
-    providers: [{ value: 'hunter', label: 'Hunter', fields: ['HUNTER_API_KEY'] }],
+    providers: [
+      { value: 'apollo', label: 'Apollo', fields: ['APOLLO_API_KEY'] },
+      { value: 'hunter', label: 'Hunter', fields: ['HUNTER_API_KEY'] },
+    ],
   });
   await call('connections', 'PUT', { values: { CONTACT_LOOKUP_PROVIDER: 'unknown' } }, 400);
   await post('', { ids: ['harbour'] }, 409);
@@ -67,6 +70,14 @@ test('Hunter 按企业处理结果，失败项可重试，核实后只写入正�
     ],
   );
   assert.match(job.items[1].message, /请求受限/);
+  await call('connections', 'PUT', { values: { CONTACT_LOOKUP_PROVIDER: 'apollo' } });
+  assert.equal((await call('leads/contact-lookup')).configured, false);
+  await post('', { ids: ['harbour'] }, 409);
+  await call('connections', 'PUT', { values: { APOLLO_API_KEY: 'invalid-apollo-key' } });
+  await call('connections/contact-lookup/check', 'POST', undefined, 409);
+  await call('connections', 'PUT', { values: { APOLLO_API_KEY: demoApolloKey } });
+  assert.equal((await call('connections/contact-lookup/check', 'POST')).provider, 'Apollo');
+  assert.doesNotMatch(JSON.stringify(await call('connections')), new RegExp(demoApolloKey));
   await post('/' + id + '/retry', undefined, 202);
   job = await settled(id);
   assert.deepEqual(app.calls, [
@@ -116,6 +127,25 @@ test('Hunter 按企业处理结果，失败项可重试，核实后只写入正�
   );
   assert.deepEqual(plain.owners, []);
 
+  const apollo = await post('', { ids: ['harbour', 'cove', 'plain'] }, 202);
+  const switched = await settled(apollo.id);
+  assert.equal(switched.providerName, 'Apollo');
+  assert.deepEqual(
+    switched.items.map(({ people, status }) => [status, people.map(({ email }) => email)]),
+    [
+      ['found', ['alex@harbour.example.net']],
+      ['found', ['morgan@cove.example.net']],
+      ['no_result', []],
+    ],
+  );
+  assert.deepEqual(app.apolloCalls, [
+    'apollo.io',
+    'harbour.example.net',
+    'cove.example.net',
+    'plain.example.net',
+  ]);
+  await call('connections', 'PUT', { values: { CONTACT_LOOKUP_PROVIDER: 'hunter' } });
+  assert.equal((await call('connections/contact-lookup/check', 'POST')).provider, 'Hunter');
   const single = await post('', { ids: ['cove'] }, 202);
   await settled(single.id);
   const repeated = await call('leads/contact-lookup/' + single.id + '/preview');
@@ -126,7 +156,7 @@ test('Hunter 按企业处理结果，失败项可重试，核实后只写入正�
   );
   assert.deepEqual(
     (await call('leads/contact-lookup?customer=harbour')).jobs.map(({ id }) => id),
-    [id],
+    [apollo.id, id],
   );
 });
 

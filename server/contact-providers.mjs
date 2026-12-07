@@ -86,8 +86,121 @@ function candidates(data, host, market) {
     .slice(0, 5);
 }
 
+const apolloBase = 'https://api.apollo.io/api/v1/';
+const apolloEmailStatus = new Map([
+  ['verified', 'valid'],
+  ['unverified', 'unknown'],
+  ['catch_all', 'accept_all'],
+  ['unavailable', 'unknown'],
+]);
+
+async function apolloRequest(key, path, fetchImpl, { query = {}, body } = {}) {
+  const url = new URL(path, apolloBase);
+  for (const [name, values] of Object.entries(query))
+    for (const value of Array.isArray(values) ? values : [values])
+      url.searchParams.append(name, value);
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'X-API-KEY': key, Accept: 'application/json', 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch {
+    throw fail(502, 'Apollo 暂时无法连接，请稍后重试');
+  }
+  if (response.status === 401) throw fail(409, 'Apollo 认证失败，请检查 API Key');
+  if (response.status === 403)
+    throw fail(409, 'Apollo 拒绝此操作，请检查账户套餐及联系人搜索和补全权限');
+  if (response.status === 402) throw fail(429, 'Apollo 额度不足，请补充额度后重试');
+  if (response.status === 429) throw fail(429, 'Apollo 请求受限，请稍后重试失败的公司');
+  if (!response.ok) throw fail(502, 'Apollo 查询失败，请稍后重试');
+  const data = await response.json().catch(() => null);
+  if (!data || data.error_code || (data.status && data.status !== 'success'))
+    throw fail(502, 'Apollo 返回的数据暂时无法读取');
+  return data;
+}
+
+async function apolloSearch(key, domain, fetchImpl, limit) {
+  const data = await apolloRequest(key, 'mixed_people/api_search', fetchImpl, {
+    query: {
+      'q_organization_domains_list[]': domain,
+      'person_titles[]': titles.split(','),
+      include_similar_titles: false,
+      per_page: limit,
+    },
+  });
+  if (!Array.isArray(data.people)) throw fail(502, 'Apollo 返回的联系人列表无法读取');
+  return data.people;
+}
+
+async function apolloCandidates(key, { domain, market }, fetchImpl) {
+  const search = await apolloSearch(key, domain, fetchImpl, 10);
+  const ids = [
+    ...new Set(
+      search
+        .filter(
+          (row) =>
+            typeof row?.id === 'string' &&
+            /^[\da-f]{24}$/i.test(row.id) &&
+            (procurement.test(row.title || '') || executive.test(row.title || '')),
+        )
+        .sort((a, b) => Number(procurement.test(b.title)) - Number(procurement.test(a.title)))
+        .map(({ id }) => id),
+    ),
+  ].slice(0, 5);
+  if (!ids.length) return [];
+  const result = await apolloRequest(key, 'people/bulk_match', fetchImpl, {
+    query: { reveal_personal_emails: false, reveal_phone_number: false },
+    body: { details: ids.map((id) => ({ id })) },
+  });
+  if (!Array.isArray(result.matches)) throw fail(502, 'Apollo 返回的补全结果无法读取');
+  const found = new Map();
+  for (const person of result.matches) {
+    if (!person || !ids.includes(person.id) || ['none', 'low'].includes(person.match_confidence))
+      continue;
+    const domainProvided = short(person.organization?.primary_domain);
+    if (!domainProvided || domainKey('https://' + domainProvided) !== domain) continue;
+    const name =
+      short(person.name) ||
+      [short(person.first_name), short(person.last_name)].filter(Boolean).join(' ');
+    const title = short(person.title);
+    const purchasing = procurement.test(title);
+    if (!name || (!purchasing && !executive.test(title))) continue;
+    const address = directoryChannel('email', person.email, market)?.value;
+    const email = address?.split('@').at(-1) === domain ? address : '';
+    const linkedin = directoryChannel('linkedin', person.linkedin_url, market)?.value;
+    const verification = email ? apolloEmailStatus.get(person.email_status) || 'unknown' : '';
+    const key = email || linkedin || person.id;
+    if (!found.has(key))
+      found.set(key, {
+        name,
+        title,
+        email,
+        purchasing,
+        linkedin,
+        verification,
+        inferred: false,
+        sources: [],
+      });
+  }
+  return [...found.values()].sort((a, b) => Number(b.purchasing) - Number(a.purchasing));
+}
+
 // Adapters own credentials and translate provider responses into contact candidates.
 export const contactProviders = {
+  apollo: {
+    label: 'Apollo',
+    fields: [['APOLLO_API_KEY', 'Apollo API Key', true]],
+    configured: (env) => Boolean(env.APOLLO_API_KEY?.trim()),
+    async check(env, fetchImpl) {
+      await apolloSearch(env.APOLLO_API_KEY, 'apollo.io', fetchImpl, 1);
+      return { plan: '', credits: null, searches: null };
+    },
+    search: (env, company, fetchImpl) => apolloCandidates(env.APOLLO_API_KEY, company, fetchImpl),
+  },
   hunter: {
     label: 'Hunter',
     fields: [['HUNTER_API_KEY', 'Hunter API Key', true]],

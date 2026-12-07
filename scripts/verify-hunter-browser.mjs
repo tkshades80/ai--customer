@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core';
-import { startHunterAcceptance, demoKey } from './acceptance-hunter.mjs';
+import { startHunterAcceptance, demoKey, demoApolloKey } from './acceptance-hunter.mjs';
 
 const executablePath = [
   process.env.MAIL_BROWSER_PATH,
@@ -37,7 +37,13 @@ try {
       const provider = settings.getByRole('combobox', { name: '服务商', exact: true });
       await provider.waitFor();
       assert.equal(await provider.inputValue(), 'hunter');
-      assert.deepEqual(await provider.getByRole('option').allTextContents(), ['Hunter']);
+      assert.deepEqual(await provider.getByRole('option').allTextContents(), ['Apollo', 'Hunter']);
+      await provider.selectOption('apollo');
+      await settings.getByLabel('Apollo API Key', { exact: true }).fill(demoApolloKey);
+      await button(settings, '保存全部修改').click();
+      await button(settings, '测试已保存的连接').click();
+      await settings.getByText(/Apollo 连接成功/).waitFor();
+      await provider.selectOption('hunter');
       await settings.getByLabel('Hunter API Key', { exact: true }).fill(demoKey);
       await button(settings, '保存全部修改').click();
       await settings.getByText('API 配置已保存', { exact: true }).waitFor();
@@ -89,6 +95,11 @@ try {
     const autoContext = await browser.newContext({ viewport, hasTouch: layout === '移动' });
     try {
       const page = await autoContext.newPage();
+      await page.goto(auto.url + '/settings?tab=contact-lookup');
+      await page.getByRole('combobox', { name: '服务商', exact: true }).selectOption('apollo');
+      await page.getByLabel('Apollo API Key', { exact: true }).fill(demoApolloKey);
+      await button(page, '保存全部修改').click();
+      await page.getByText('API 配置已保存', { exact: true }).waitFor();
       await page.goto(auto.url + '/automation');
       const checkbox = page.getByRole('checkbox', { name: '自动补查联系人' });
       await checkbox.waitFor();
@@ -110,10 +121,10 @@ try {
       await page.locator('summary').filter({ hasText: '本轮新增（5）' }).click();
       await page.getByText(/联系人补查 · 已跳过 · 已有可通过商务邮箱联系/).waitFor();
       await page.getByText(/联系人补查 · 已跳过 · 评级不在本任务补查范围/).waitFor();
-      await page.getByText(/联系人补查 · 查无目标联系人 · 服务商 Hunter/).waitFor();
-      await page.getByText(/联系人补查 · 补查失败 · 服务商 Hunter · Hunter 额度不足/).waitFor();
+      await page.getByText(/联系人补查 · 查无目标联系人 · 服务商 Apollo/).waitFor();
+      await page.getByText(/联系人补查 · 补查失败 · 服务商 Apollo · Apollo 额度不足/).waitFor();
       const found = page.locator('.batch-company-reason', { hasText: '找到候选联系人' });
-      assert.match(await found.innerText(), /服务商 Hunter/);
+      assert.match(await found.innerText(), /服务商 Apollo/);
       await found.getByRole('link', { name: '查看补查结果' }).click();
       const hunter = page.getByRole('dialog', { name: '查找联系人' });
       await hunter.getByText('Alex Reeves · Procurement Director', { exact: true }).waitFor();

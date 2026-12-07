@@ -199,14 +199,16 @@ export function ContactLookupModal({
                 <li key={item.id}>
                   <strong>{item.name}</strong> · {statuses[item.status]}
                   {item.message && <p className="muted">{item.message}</p>}
-                  {item.people?.map((person) => (
-                    <div key={person.email}>
+                  {item.people?.map((person, index) => (
+                    <div key={person.email || person.linkedin || index}>
                       <p>
                         {person.name} · {person.title}
                         {!person.purchasing ? ' · 高管备选' : ''}
                       </p>
                       <p>
-                        {person.email} · {verification[person.verification] || '未验证'}
+                        {person.email
+                          ? person.email + ' · ' + (verification[person.verification] || '未验证')
+                          : '暂无工作邮箱'}
                         {person.inferred ? ' · 推算邮箱' : ''}
                       </p>
                       {person.phone && <p>电话 {person.phone}</p>}

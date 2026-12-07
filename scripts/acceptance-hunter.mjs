@@ -7,6 +7,7 @@ import { createApp } from '../server/app.mjs';
 import { seedCustomers } from '../tests/helpers/customer-library.mjs';
 
 export const demoKey = 'hunter-local-acceptance';
+export const demoApolloKey = 'apollo-local-acceptance';
 const accounts = [
   { id: 'harbour', company: 'Harbour Blinds', domain: 'harbour.example.net', country: 'Australia' },
   { id: 'cove', company: 'Cove Awnings', domain: 'cove.example.net', country: 'New Zealand' },
@@ -88,6 +89,7 @@ export async function startHunterAcceptance(
     fixtureRows(acquisition ? acquisitionAccounts.filter(({ id }) => id === 'existing') : accounts),
   );
   const calls = [];
+  const apolloCalls = [];
   const app = createApp({
     env,
     ...(acquisition
@@ -153,6 +155,69 @@ export async function startHunterAcceptance(
     brandingOptions: { discover: async () => ({ candidates: [] }) },
     readContactWebsite: async (url) => ({ html: pages[url.href] || '' }),
     fetchImpl: async (url, options) => {
+      if (url.hostname === 'api.apollo.io') {
+        if (options.headers['X-API-KEY'] !== demoApolloKey)
+          return Response.json({}, { status: 401 });
+        const entries = [
+          {
+            id: '100000000000000000000001',
+            name: 'Alex Reeves',
+            title: 'Procurement Director',
+            email: 'alex@harbour.example.net',
+            domain: 'harbour.example.net',
+          },
+          {
+            id: '100000000000000000000002',
+            name: 'Morgan Wilson',
+            title: 'Head of Procurement',
+            email: 'morgan@cove.example.net',
+            domain: 'cove.example.net',
+          },
+          {
+            id: '100000000000000000000003',
+            name: 'Wrong Employer',
+            title: 'CEO',
+            email: 'wrong@harbour.example.net',
+            domain: 'unrelated.example.net',
+          },
+        ];
+        if (url.pathname.endsWith('/api_search')) {
+          const domain = url.searchParams.get('q_organization_domains_list[]');
+          apolloCalls.push(domain);
+          if (domain === 'willow.example.net') return Response.json({}, { status: 402 });
+          if (
+            !url.searchParams.getAll('person_titles[]').includes('CEO') ||
+            options.method !== 'POST'
+          )
+            throw Error('Unexpected Apollo search parameters');
+          const people = entries.filter(
+            (entry) =>
+              entry.domain === domain ||
+              (domain === 'harbour.example.net' && entry.name === 'Wrong Employer'),
+          );
+          return Response.json({ people: people.map(({ id, title }) => ({ id, title })) });
+        }
+        if (url.pathname.endsWith('/bulk_match')) {
+          if (
+            url.searchParams.get('reveal_personal_emails') !== 'false' ||
+            url.searchParams.get('reveal_phone_number') !== 'false'
+          )
+            throw Error('Unexpected Apollo reveal parameters');
+          const { details } = JSON.parse(options.body);
+          return Response.json({
+            status: 'success',
+            matches: details.map(({ id }) => {
+              const { domain, ...person } = entries.find((entry) => entry.id === id);
+              return {
+                ...person,
+                email_status: 'verified',
+                organization: { primary_domain: domain },
+              };
+            }),
+          });
+        }
+        throw Error('Unexpected Apollo fixture request');
+      }
       if (url.hostname !== 'api.hunter.io') throw Error('Unexpected fixture request');
       const key = options.headers['X-API-KEY'];
       if (key !== demoKey)
@@ -223,6 +288,7 @@ export async function startHunterAcceptance(
   return {
     url: 'http://127.0.0.1:' + env.PORT,
     calls,
+    apolloCalls,
     close: async () => {
       await app.shutdown();
       await rm(tmp, { recursive: true, force: true });

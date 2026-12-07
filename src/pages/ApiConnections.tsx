@@ -409,7 +409,11 @@ export function ApiConnections() {
                 type="button"
                 className="btn secondary"
                 onClick={() => void checkContactLookup()}
-                disabled={busy || !settings.contactLookup?.configured}
+                disabled={
+                  busy ||
+                  !settings.contactLookup?.configured ||
+                  lookupDraft !== settings.contactLookup.provider
+                }
               >
                 测试已保存的连接
               </button>
