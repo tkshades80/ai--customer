@@ -1,4 +1,4 @@
-"""Make two 50 MiB XLSX revisions and a valid, one-byte-larger copy for import QA."""
+"""Make row-photo samples and large workbook revisions for material import QA."""
 
 import argparse
 from io import BytesIO
@@ -62,11 +62,44 @@ def write_workbook(path, material):
     assert path.stat().st_size == target
 
 
+def write_product_workbook(path):
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image
+    from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
+    from PIL import Image as Bitmap
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "产品目录"
+    sheet.append(["型号\nNO.", "图片\nPic", "规格宽度", "出厂价 USD", "零售价 USD"])
+    for row, (model, width, price, retail, color) in enumerate([
+        ("IMG-A01", "37 mm", "12.30", "19.50", "red"),
+        ("IMG-B02", "52 mm", "15.70", "23.00", "blue"),
+        ("IMG-C03", "64 mm", "16.80", "25.00", None),
+        ("IMG-A01", "45 mm", "13.00", "20.00", "green"),
+        ("IMG-D04", "75 mm", "18.00", "27.00", None),
+        ("IMG-D05", "76 mm", "18.50", "27.50", None),
+    ], start=2):
+        sheet.append([model, None, width, price, retail])
+        sheet.row_dimensions[row].height = 48
+        if color:
+            buffer = BytesIO()
+            Bitmap.new("RGB", (24, 20), color).save(buffer, "PNG")
+            sheet.add_image(Image(buffer), f"B{row}")
+    buffer = BytesIO()
+    Bitmap.new("RGB", (24, 20), "orange").save(buffer, "PNG")
+    shared = Image(buffer)
+    shared.anchor = TwoCellAnchor(_from=AnchorMarker(col=1, row=5), to=AnchorMarker(col=1, row=6, rowOff=10000))
+    sheet.add_image(shared)
+    book.save(path)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     directory = parser.parse_args().directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
+    write_product_workbook(directory / "product-photos.xlsx")
     write_workbook(directory / "catalog-v1.xlsx", b"Aluminium")
     revised = directory / "catalog-v2.xlsx"
     write_workbook(revised, b"Stainless steel")

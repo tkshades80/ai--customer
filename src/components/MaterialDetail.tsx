@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { MaterialParseMode, modeLabel } from './MaterialParseMode';
 import { fixedCatalogSha256 } from '../domain/workbook-layout.mjs';
-import { isPagedMaterial } from '../domain/material-upload.mjs';
+import { isPagedMaterial, reparseModes } from '../domain/material-upload.mjs';
 import { MAIL_ATTACHMENT_LIMIT } from '../services/mailHtml';
 import { MaterialOriginal } from './MaterialOriginal';
 import { MaterialPassages } from './MaterialPassages';
@@ -67,12 +67,19 @@ export function MaterialDocument({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const [workbookView, setWorkbookView] = useState<'rows' | 'photos' | 'fields'>(
+  const [workbookView, setWorkbookView] = useState<'rows' | 'photos' | 'fields' | 'review'>(
     showPhotos ? 'photos' : 'rows',
   );
   const upload = useRef<HTMLInputElement>(null);
-  const [side, setSide] = useState<'info' | 'original'>(openSource ? 'original' : 'info');
+  const sidebar = useRef<HTMLElement>(null);
+  const [sideOverride, setSide] = useState<'info' | 'original' | null>(
+    openSource ? 'original' : null,
+  );
   const [mobileSide, setMobileSide] = useState(openSource);
+  useEffect(() => {
+    if (mobileSide && window.matchMedia('(max-width: 980px)').matches)
+      sidebar.current?.scrollIntoView({ block: 'nearest' });
+  }, [mobileSide]);
   const [view, setView] = useState<MaterialView>('preview'),
     [revision, setRevision] = useState(initialRevision),
     [data, setData] = useState<Detail | null>(null),
@@ -116,6 +123,11 @@ export function MaterialDocument({
   const p = data?.product,
     doc = data?.documents.find((d) => d.id === docId),
     active = p?.version === data?.currentVersion;
+  const pdf = doc?.contentType === 'application/pdf';
+  const image = !!doc?.contentType.startsWith('image/');
+  const side = sideOverride ?? ((pdf || image) && !doc?.extraction?.review ? 'original' : 'info');
+  const [linkedSourceId, setLinkedSourceId] = useState('');
+  const previewDoc = data?.documents.find((document) => document.id === linkedSourceId) ?? doc;
   const [sheetName, setSheetName] = useState('');
   const sheets = doc?.extraction?.sheets || [];
   const activeSheet = sheets.find((s) => s.name === sheetName) || sheets[0];
@@ -142,7 +154,8 @@ export function MaterialDocument({
       isPagedMaterial(doc?.contentType) ||
       doc?.parseMode === 'rich_layout_recognition');
   const storedMode = doc?.extraction?.mode ?? doc?.parseMode ?? 'rich_layout_recognition';
-  const parseMode = modeOverride ?? storedMode;
+  const modes = reparseModes(doc?.contentType);
+  const parseMode = modeOverride ?? (modes.includes(storedMode) ? storedMode : modes[0]);
   useEffect(() => setModeOverride(null), [docId, revision]);
   const ocrDocument =
     view === 'preview' &&
@@ -166,7 +179,7 @@ export function MaterialDocument({
       return;
     }
     const controller = new AbortController();
-    setOcrProgress('正在识别原件中的文字…');
+    setOcrProgress('正在解析原件…');
     setError('');
     void materialsRequest(
       '/' + id + '/extract/' + ocrDocument,
@@ -221,6 +234,13 @@ export function MaterialDocument({
           ? result.warning
           : '';
       display(await materialsRequest<Detail>('/' + id));
+      if (
+        result &&
+        typeof result === 'object' &&
+        'documentId' in result &&
+        typeof result.documentId === 'string'
+      )
+        setDocId(result.documentId);
       setNotice(warning ? message + '。' + warning : message);
       setRevision('');
       onChanged();
@@ -268,7 +288,7 @@ export function MaterialDocument({
     return save({ ...reviewFields, cellEdits }, '报价已保存');
   }
   const incompleteFact = facts.some((f) => !f.text.trim() || !f.location.trim());
-  const firstPage = Math.min(initialPage, doc?.extraction?.pageCount || 1);
+  const firstPage = Math.min(initialPage, doc?.extraction?.pageCount || initialPage);
   const [sourcePage, setSourcePage] = useState(firstPage);
   useEffect(() => {
     setSourcePage(firstPage);
@@ -284,7 +304,31 @@ export function MaterialDocument({
   function closeReader() {
     if (!editingChunk || window.confirm('放弃尚未保存的片段修改？')) onClose();
   }
-  function viewOriginal(page: number) {
+  async function deleteMaterial() {
+    if (
+      !p ||
+      busy ||
+      !window.confirm(
+        '永久删除「' +
+          p.name +
+          '」？服务器上的原件、解析结果和历史版本都会删除，无法从素材库恢复。',
+      )
+    )
+      return;
+    setBusy(true);
+    setError('');
+    try {
+      await sendJson('/' + id, 'DELETE', { version: p.version });
+    } catch (reason) {
+      setError(messageOf(reason));
+      setBusy(false);
+      return;
+    }
+    onChanged();
+    onClose();
+  }
+  function viewOriginal(page: number, documentId = '') {
+    setLinkedSourceId(documentId);
     setSourcePage(page);
     setSide('original');
     setMobileSide(true);
@@ -306,7 +350,7 @@ export function MaterialDocument({
             className="kb-mobile-info kb-icon"
             onClick={() => setMobileSide(!mobileSide)}
             aria-expanded={mobileSide}
-            aria-label="文件信息"
+            aria-label={side === 'original' ? '原文预览' : '文件信息'}
           >
             <Info size={17} />
           </button>
@@ -320,7 +364,7 @@ export function MaterialDocument({
               <FileText size={23} />
             </span>
             <h1>{doc?.name || p.name}</h1>
-            {doc && !documentReview && !doc.extraction?.sheets && (
+            {doc && !documentReview && (pdf || !doc.extraction?.sheets) && (
               <button
                 className="kb-secondary"
                 onClick={() => {
@@ -330,7 +374,7 @@ export function MaterialDocument({
                 aria-pressed={side === 'original'}
               >
                 <PanelRightOpen size={15} />
-                {side === 'original' ? '收起原文' : '查看原文'}
+                {side === 'original' ? '文件信息' : '查看原文'}
               </button>
             )}
           </header>
@@ -534,7 +578,10 @@ export function MaterialDocument({
                     <select
                       value={docId}
                       disabled={editingChunk || busy}
-                      onChange={(e) => setDocId(e.target.value)}
+                      onChange={(e) => {
+                        setDocId(e.target.value);
+                        setLinkedSourceId('');
+                      }}
                     >
                       {data.documents.map((d) => (
                         <option key={d.id} value={d.id}>
@@ -572,16 +619,23 @@ export function MaterialDocument({
                         </button>
                       )
                     )}
-                    {!documentReview && !!modelFields.length && (
-                      <MaterialModels
-                        key={doc.id + revision}
-                        fields={modelFields}
-                        url={original}
-                        file={doc.name}
-                        pdf={doc.contentType === 'application/pdf'}
-                      />
-                    )}
-                    {doc.referencePages || doc.markdownImageFor ? (
+                    {!documentReview &&
+                      !!modelFields.length &&
+                      (!doc.extraction?.sheets ||
+                        modelFields.some(
+                          (field) =>
+                            field.sheet === activeSheet?.name &&
+                            !('ownerRef' in field && field.ownerRef),
+                        )) && (
+                        <MaterialModels
+                          key={doc.id + revision}
+                          fields={modelFields}
+                          url={original}
+                          file={doc.name}
+                          pdf={doc.contentType === 'application/pdf'}
+                        />
+                      )}
+                    {doc.referencePages ? null : doc.markdownImageFor ? (
                       <MaterialOriginal doc={doc} url={original} page={sourcePage} />
                     ) : documentReview ? (
                       <DocumentReview
@@ -621,6 +675,8 @@ export function MaterialDocument({
                         selected={parameterKeys}
                         disabled={!writable || !!initialParameter}
                         onSelect={setParameterKeys}
+                        onPage={viewOriginal}
+                        pdf={pdf}
                         original={original}
                         documents={data.documents}
                         onAttach={(file) =>
@@ -662,7 +718,8 @@ export function MaterialDocument({
                       </section>
                     ) : doc.extraction?.model === 'manual' &&
                       !facts.some((f) => f.documentId === doc.id) ? (
-                      <MaterialOriginal doc={doc} url={original} page={1} />
+                      !pdf &&
+                      side !== 'original' && <MaterialOriginal doc={doc} url={original} page={1} />
                     ) : doc.sha256 === fixedCatalogSha256 ? (
                       <Suspense fallback={<p>正在读取价格清单…</p>}>
                         <PriceCatalog
@@ -701,7 +758,7 @@ export function MaterialDocument({
                             aria-pressed={workbookView === 'rows'}
                             onClick={() => setWorkbookView('rows')}
                           >
-                            {showQuote ? '图文清单' : knowledge ? '答复规则' : '工作表数据'}
+                            {showQuote ? '图文清单' : knowledge ? '答复规则' : '图文数据'}
                           </button>
                           {((showQuote && !quoteRegions?.length) || knowledge) && (
                             <button
@@ -710,6 +767,15 @@ export function MaterialDocument({
                               onClick={() => setWorkbookView('fields')}
                             >
                               校对字段
+                            </button>
+                          )}
+                          {!!quoteRegions?.length && (
+                            <button
+                              className="kb-text"
+                              aria-pressed={workbookView === 'review'}
+                              onClick={() => setWorkbookView('review')}
+                            >
+                              报价审核
                             </button>
                           )}
                           {!knowledge && (
@@ -738,6 +804,21 @@ export function MaterialDocument({
                             sheets={selectedSheets}
                             figures={doc.extraction.figures?.filter((figure) => figure.reviewKey)}
                             writable={!!writable && p.documentIds?.[0] === doc.id}
+                          />
+                        ) : quoteRegions?.length && workbookView === 'rows' ? (
+                          <WorkbookPreview
+                            key={doc.id + ':' + p.version}
+                            url={original}
+                            file={doc.name}
+                            id={doc.id}
+                            sheets={sheets.filter((candidate) =>
+                              quoteRegions.some((region) => region.sheet === candidate.name),
+                            )}
+                            figures={doc.extraction.figures}
+                            edits={edits}
+                            onEdit={changeCell}
+                            linked={false}
+                            quotePreview={p.version}
                           />
                         ) : quoteRegions?.length && workbookView !== 'fields' ? (
                           <SupplierQuote
@@ -800,6 +881,7 @@ export function MaterialDocument({
                               file={doc.name}
                               id={doc.id}
                               sheets={selectedSheets}
+                              figures={doc.extraction.figures}
                               edits={edits}
                               onEdit={changeCell}
                               linked={!!writable}
@@ -911,8 +993,12 @@ export function MaterialDocument({
           !error && <p className="kb-empty">正在读取文件…</p>
         )}
       </div>
-      <aside aria-label="文件侧栏" className={'kb-aside' + (mobileSide ? ' kb-aside-open' : '')}>
-        {side === 'original' && doc ? (
+      <aside
+        ref={sidebar}
+        aria-label="文件侧栏"
+        className={'kb-aside' + (mobileSide ? ' kb-aside-open' : '')}
+      >
+        {side === 'original' && previewDoc ? (
           <>
             <header className="kb-side-title">
               <h2>
@@ -931,8 +1017,13 @@ export function MaterialDocument({
               </button>
             </header>
             <div className="kb-original">
-              {doc.contentType === 'application/pdf' && <small>第 {sourcePage} 页</small>}
-              <MaterialOriginal doc={doc} url={original} page={sourcePage} />
+              <MaterialOriginal
+                key={previewDoc.id}
+                doc={previewDoc}
+                url={sourceUrl(id, previewDoc.id)}
+                page={sourcePage}
+                onPage={setSourcePage}
+              />
             </div>
           </>
         ) : (
@@ -1026,52 +1117,51 @@ export function MaterialDocument({
                 </button>
                 {active && !doc?.referencePages && (
                   <footer className="kb-manage" inert={editingChunk}>
-                    {p.status !== 'archived' && visual && (
-                      <>
-                        {!structured && !quote && isPagedMaterial(doc?.contentType) && (
+                    {p.status !== 'archived' &&
+                      doc &&
+                      modes.length > 0 &&
+                      !doc.markdownImageFor && (
+                        <>
                           <MaterialParseMode
-                            generalOnly
+                            modes={modes}
                             value={parseMode}
                             onChange={setModeOverride}
                             disabled={busy || !!ocrDocument}
                           />
-                        )}
-                        {visual &&
-                          doc &&
-                          data.quoteRevision?.phase !== 'failed' &&
-                          data.quoteRevision?.phase !== 'pending' && (
-                            <button
-                              type="button"
-                              disabled={busy || !!ocrDocument}
-                              onClick={() =>
-                                void perform(
-                                  async () => {
-                                    setNotice(quote ? '正在读取报价行与配图…' : '正在解析原文件…');
-                                    return materialsRequest(
-                                      '/' +
-                                        id +
-                                        '/extract/' +
-                                        doc.id +
-                                        '?reparse=1&version=' +
-                                        p.version +
-                                        '&mode=' +
-                                        parseMode,
-                                      { method: 'POST', headers: { Prefer: 'respond-async' } },
-                                      (n, total) =>
-                                        setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
-                                    );
-                                  },
-                                  documentReview
-                                    ? '解析结果已更新，请核对条目'
-                                    : '解析结果已更新，请核对片段',
-                                )
-                              }
-                            >
-                              重新解析
-                            </button>
+                          {(parseMode !== storedMode ||
+                            (parseMode === 'quote_catalog' &&
+                              !quoteRegions?.length &&
+                              !data.quoteRevision)) && (
+                            <small>解析成功后保存为新的待审核版本。</small>
                           )}
-                      </>
-                    )}
+                          <button
+                            type="button"
+                            disabled={
+                              busy ||
+                              !!ocrDocument ||
+                              (parseMode === 'asset_only' && parseMode === storedMode)
+                            }
+                            onClick={() =>
+                              void perform(async () => {
+                                setNotice('正在解析原文件…');
+                                const params = new URLSearchParams({
+                                  reparse: '1',
+                                  mode: parseMode,
+                                  version: String(p.version),
+                                });
+                                return materialsRequest(
+                                  '/' + id + '/extract/' + doc.id + '?' + params,
+                                  { method: 'POST', headers: { Prefer: 'respond-async' } },
+                                  (n, total) =>
+                                    setNotice('正在解析第 ' + n + ' / ' + total + ' 页'),
+                                );
+                              }, '解析结果已更新')
+                            }
+                          >
+                            重新解析
+                          </button>
+                        </>
+                      )}
 
                     <input
                       type="file"
@@ -1085,7 +1175,7 @@ export function MaterialDocument({
                           void perform(async () => {
                             const r = await uploadMaterial(
                               file,
-                              { id, version: p.version, mode: parseMode },
+                              { id, version: p.version, mode: storedMode },
                               crypto.randomUUID(),
                               (page, total) =>
                                 setNotice('正在提取新版第 ' + page + ' / ' + total + ' 页'),
@@ -1176,6 +1266,16 @@ export function MaterialDocument({
                       {p.status === 'archived' ? '恢复资料' : '撤回资料'}
                     </button>
                   </footer>
+                )}
+                {active && p.materialOnly && (
+                  <button
+                    className="kb-side-action kb-danger"
+                    type="button"
+                    disabled={busy || editingChunk || !!ocrDocument}
+                    onClick={() => void deleteMaterial()}
+                  >
+                    永久删除素材
+                  </button>
                 )}
               </div>
             </>

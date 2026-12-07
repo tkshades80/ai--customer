@@ -88,7 +88,7 @@ try {
       await page.getByRole('button', { name: '关闭原表' }).click();
     }
     assert.equal(hashes.size, legacy.expected.length);
-    await page.getByRole('button', { name: '图文清单', exact: true }).click();
+    await page.getByRole('button', { name: '报价审核', exact: true }).click();
     const manual = page
       .locator('article')
       .filter({ has: page.getByRole('heading', { name: 'LX-001', exact: true }) });

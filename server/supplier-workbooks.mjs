@@ -3,7 +3,7 @@ import { convertDocument } from './docling.mjs';
 import * as XLSX from 'xlsx/xlsx.mjs';
 import { sheetLayout } from '../src/domain/workbook-layout.mjs';
 import { checkOfficeArchive } from './product-workbooks.mjs';
-import { mentionsModel } from './model-parameters.mjs';
+import { hasModelHeader, mentionsModel } from './model-parameters.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const roles = {
@@ -804,6 +804,80 @@ export function supplierQuoteSource(bytes, region, number, sourceRef, role, valu
   }
   if (!compatible) throw fail(400, '校正值与所选原文不一致，请核对单元格或使用原位改价');
   return source;
+}
+
+export function quotePreviewPage(bytes, { sheet: name, q = '', page = '1' }) {
+  const number = Number(page);
+  if (
+    !Number.isSafeInteger(number) ||
+    number < 1 ||
+    number > 20000 ||
+    typeof name !== 'string' ||
+    !name ||
+    typeof q !== 'string' ||
+    q.length > 200
+  )
+    throw fail(400, '工作表、查询或页码无效');
+  const book = openWorkbook(bytes);
+  const sheet = book.Sheets[name];
+  if (!sheet || book.Workbook?.Sheets?.[book.SheetNames.indexOf(name)]?.Hidden)
+    throw fail(404, '原工作表不存在');
+
+  const { s, e } = sheetRange(sheet);
+  const fields = new Map();
+  let firstRow = s.r;
+  let modelColumn;
+  let nameColumn;
+  for (let r = s.r; r <= Math.min(e.r, s.r + 19); r++) {
+    const cells = rowColumns(sheet, r);
+    const known = cells.flatMap(({ column, text }) => {
+      const parts = text.split(/[\n&]/u).map((part) => part.trim());
+      const role = parts.some(hasModelHeader)
+        ? 'model'
+        : parts
+            .map((part) => (/^(名称|name)$/iu.test(part) ? 'name' : keyOfRole(part)))
+            .find(Boolean);
+      return role ? [{ column, role }] : [];
+    });
+    if (known.length < 2 || !known.some(({ role }) => role === 'model' || role === 'name')) {
+      if (fields.size) break;
+      continue;
+    }
+    for (const { column, text } of cells) {
+      const prior = fields.get(column);
+      fields.set(column, prior && prior !== text ? prior + ' / ' + text : text);
+    }
+    modelColumn = known.find(({ role }) => role === 'model')?.column ?? modelColumn;
+    nameColumn = known.find(({ role }) => role === 'name')?.column ?? nameColumn;
+    firstRow = r + 1;
+  }
+
+  const needle = q.trim().toLowerCase(),
+    pageSize = 12;
+  const rows = [];
+  let total = 0;
+  for (let r = firstRow; r <= e.r; r++) {
+    if (sheet['!rows']?.[r]?.hidden) continue;
+    const source = sheet['!data']?.[r] ?? [];
+    if (needle && !source.some((cell) => displayCell(cell).toLowerCase().includes(needle)))
+      continue;
+    const identity = [modelColumn, nameColumn].find((column) => displayCell(source[column]));
+    if (identity === undefined && !source.some((cell) => displayCell(cell))) continue;
+    if (identity === undefined && (modelColumn !== undefined || nameColumn !== undefined)) continue;
+    total++;
+    if (total <= (number - 1) * pageSize || rows.length >= pageSize) continue;
+    const cells = source.flatMap((cell, c) => {
+      const value = displayCell(cell);
+      return value
+        ? [{ ref: ref(r, c), field: fields.get(c) || XLSX.utils.encode_col(c), value }]
+        : [];
+    });
+    const selected =
+      identity === undefined ? 0 : cells.findIndex((cell) => cell.ref === ref(r, identity));
+    if (selected > 0) cells.unshift(cells.splice(selected, 1)[0]);
+    rows.push({ number: r + 1, cells });
+  }
+  return { rows, total, pageSize };
 }
 
 export function sourceRows(bytes, sheetName, start, focus) {

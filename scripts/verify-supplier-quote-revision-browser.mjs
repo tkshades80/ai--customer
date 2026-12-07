@@ -167,6 +167,7 @@ async function verify(viewport) {
     await page.getByLabel(/Excel 供应商/u).fill(manifest.supplier);
     await attach(first, '选择文件上传');
     await button('预览 supplier-S-v1').click({ timeout: 65_000 });
+    await button('报价审核').click();
     await page.getByRole('region', { name: '供应商报价区域' }).waitFor();
     await mapping(0);
     const amount = row('WT-007').getByLabel('WT-007 参考价格', { exact: true });
@@ -202,7 +203,7 @@ async function verify(viewport) {
     const newDoc = knowledge.get(materialId).documentIds[0];
     assert.notEqual(newDoc, oldDoc);
     await workbook(newDoc, revised);
-    await button('图文清单').click();
+    await button('报价审核').click();
     await mapping(0);
     await mapping(1);
     const comparison = page.getByRole('region', { name: '报价换版' });

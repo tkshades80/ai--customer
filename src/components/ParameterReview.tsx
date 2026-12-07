@@ -5,6 +5,8 @@ export function ParameterReview({
   selected,
   disabled,
   onSelect,
+  onPage,
+  pdf,
   original,
   documents,
   onAttach,
@@ -17,6 +19,8 @@ export function ParameterReview({
   selected: string[];
   disabled: boolean;
   onSelect: (keys: string[]) => void;
+  onPage: (page: number, documentId?: string) => void;
+  pdf: boolean;
   original: string;
   documents: StoredDocument[];
   onAttach: (file: File) => void;
@@ -41,65 +45,68 @@ export function ParameterReview({
         <h3>
           {title} · {rows.length}
         </h3>
-        {rows.slice(0, limit).map((p) => (
-          <article key={p.key} className="kb-hit">
-            <label>
-              <input
-                type="checkbox"
-                disabled={disabled || p.issue?.includes('补齐计量单位')}
-                checked={keys.has(p.key)}
-                onChange={(e) =>
-                  onSelect(
-                    e.target.checked ? [...keys, p.key] : selected.filter((k) => k !== p.key),
-                  )
-                }
-              />{' '}
-              <strong>{p.item}</strong> · {p.field} · {p.value}
-            </label>
-            {p.conditions && <p>适用条件 · {p.conditions}</p>}
-            <small>
-              {p.sheet ? p.sheet + '!' : ''}
-              {p.ref} · {p.quote}
-            </small>
-            {p.origin && (
-              <p>
-                来源 ·{' '}
-                {p.upstream ? (
-                  <a
-                    href={
-                      original.slice(0, original.lastIndexOf('/') + 1) +
-                      p.upstream.documentId +
-                      '#page=' +
-                      p.upstream.page
-                    }
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {p.origin}
-                  </a>
-                ) : (
-                  p.origin
-                )}
-              </p>
-            )}
-            {p.issue && <p>{p.issue}</p>}
-            {p.box && (
-              <details>
-                <summary>查看原图标注</summary>
-                <img
-                  style={{ maxWidth: '100%' }}
-                  alt={p.ref + '中的参数标注'}
-                  loading="lazy"
-                  src={
-                    original +
-                    '/region?' +
-                    new URLSearchParams({ key: p.key, set: parameterSet || '' })
+        {rows.slice(0, limit).map((p) => {
+          const upstream = p.upstream;
+          const page = p.page;
+          return (
+            <article key={p.key} className="kb-hit">
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={disabled || p.issue?.includes('补齐计量单位')}
+                  checked={keys.has(p.key)}
+                  onChange={(e) =>
+                    onSelect(
+                      e.target.checked ? [...keys, p.key] : selected.filter((k) => k !== p.key),
+                    )
                   }
-                />
-              </details>
-            )}
-          </article>
-        ))}
+                />{' '}
+                <strong>{p.item}</strong> · {p.field} · {p.value}
+              </label>
+              {p.conditions && <p>适用条件 · {p.conditions}</p>}
+              <small>
+                {p.sheet ? p.sheet + '!' : ''}
+                {p.ref} · {p.quote}
+              </small>
+              {p.origin && (
+                <p>
+                  来源 ·{' '}
+                  {upstream ? (
+                    <button
+                      className="kb-text"
+                      onClick={() => onPage(upstream.page, upstream.documentId)}
+                    >
+                      {p.origin}
+                    </button>
+                  ) : (
+                    p.origin
+                  )}
+                </p>
+              )}
+              {pdf && page && page > 0 && (
+                <button className="kb-text" onClick={() => onPage(page)}>
+                  查看原件第 {page} 页
+                </button>
+              )}
+              {p.issue && <p>{p.issue}</p>}
+              {p.box && (
+                <details>
+                  <summary>查看原图标注</summary>
+                  <img
+                    style={{ maxWidth: '100%' }}
+                    alt={p.ref + '中的参数标注'}
+                    loading="lazy"
+                    src={
+                      original +
+                      '/region?' +
+                      new URLSearchParams({ key: p.key, set: parameterSet || '' })
+                    }
+                  />
+                </details>
+              )}
+            </article>
+          );
+        })}
       </section>
     );
   }

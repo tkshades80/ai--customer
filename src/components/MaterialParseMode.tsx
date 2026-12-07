@@ -9,16 +9,23 @@ export const modeLabel = (mode: ParseMode) =>
         : mode === 'text_recognition'
           ? '纯文字解析'
           : '图文解析';
+const options: [ParseMode, string][] = [
+  ['model_parameters', '型号参数 · 用于自动回复'],
+  ['asset_only', '不解析 · 原件直发 · 名称、品类、关键词'],
+  ['quote_catalog', '图文报价清单 · 产品、配图与单价'],
+  ['rich_layout_recognition', '通用解析 · 文字、表格和图片'],
+  ['text_recognition', '纯文字解析'],
+];
 export function MaterialParseMode({
   value,
   onChange,
   disabled,
-  generalOnly = false,
+  modes,
 }: {
   value: ParseMode;
   onChange: (mode: ParseMode) => void;
   disabled?: boolean;
-  generalOnly?: boolean;
+  modes?: ParseMode[];
 }) {
   return (
     <label className="kb-parse-mode">
@@ -29,11 +36,13 @@ export function MaterialParseMode({
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as ParseMode)}
       >
-        {!generalOnly && <option value="model_parameters">型号参数 · 用于自动回复</option>}
-        {!generalOnly && <option value="asset_only">不解析 · 原件直发 · 名称、品类、关键词</option>}
-        {!generalOnly && <option value="quote_catalog">图文报价清单 · 产品、配图与单价</option>}
-        <option value="rich_layout_recognition">通用解析 · 文字、表格和图片</option>
-        <option value="text_recognition">纯文字解析</option>
+        {options
+          .filter(([mode]) => !modes || modes.includes(mode))
+          .map(([mode, label]) => (
+            <option key={mode} value={mode}>
+              {label}
+            </option>
+          ))}
       </select>
     </label>
   );

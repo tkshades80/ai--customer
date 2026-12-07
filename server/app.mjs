@@ -1791,7 +1791,7 @@ export function createApp({
   });
   server.on('close', () => {
     shuttingDown = true;
-    for (const { timer } of materialUploads.values()) clearTimeout(timer);
+    for (const upload of materialUploads.values()) upload.dispose();
     materialUploads.clear();
     clearInterval(maintenanceTimer);
     clearInterval(operationalTimer);

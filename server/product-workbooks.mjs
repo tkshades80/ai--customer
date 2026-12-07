@@ -111,6 +111,7 @@ export async function parseWorkbook(bytes, options = {}) {
         : { topic: '主题', answer: '内容', source: '来源' };
     const identity = layout.fields[layout.kind === 'quote' ? 'model' : 'topic'];
     let headers = [],
+      lastHeader = -2,
       ownerCol = -1,
       acrossItems = null;
     const sheetOwners = new Map();
@@ -131,11 +132,19 @@ export async function parseWorkbook(bytes, options = {}) {
     for (let index = structured ? autoHeader + 1 : headerIndex; index < data.length; index++) {
       const row = data[index],
         filled = row.filter((v) => v != null && v !== '');
-      const code = row.findIndex(hasModelHeader);
+      const code = row.findIndex((v) =>
+        String(v ?? '')
+          .split(/\r?\n/u)
+          .some(hasModelHeader),
+      );
       const name = row.findIndex((v) =>
-        /^(产品名称|品名|系列|product name|product|item name|part name|名称)$/iu.test(
-          String(v ?? '').trim(),
-        ),
+        String(v ?? '')
+          .split(/[\n&]/u)
+          .some((part) =>
+            /^(产品名称|品名|系列|product name|product|item name|item|part name|名称)$/iu.test(
+              part.trim(),
+            ),
+          ),
       );
       const generic = row.some((v) =>
         /^(项目|问题|项目名称|参数名|字段|品类|category|question|description|规格|material)$/iu.test(
@@ -147,7 +156,7 @@ export async function parseWorkbook(bytes, options = {}) {
         !structured &&
         code === 0 &&
         filled.length > 1 &&
-        hasModelHeader(row[0]) &&
+        name < 0 &&
         (filled.length === 2 || next.slice(1).some((v) => v && /\d/u.test(v))) &&
         !row
           .slice(1)
@@ -189,7 +198,16 @@ export async function parseWorkbook(bytes, options = {}) {
         filled.every((v) => typeof v === 'string') &&
         (code >= 0 || name >= 0 || generic)
       ) {
-        headers = row;
+        headers =
+          index === lastHeader + 1
+            ? row.map((field, col) => {
+                const previous = headers[col];
+                return previous && field && previous !== field
+                  ? previous + ' / ' + field
+                  : field || previous;
+              })
+            : row;
+        lastHeader = index;
         ownerCol = code >= 0 ? code : name;
         acrossItems = null;
         continue;
@@ -293,8 +311,10 @@ export async function parseWorkbook(bytes, options = {}) {
     model: 'Docling',
     extractedAt: new Date().toISOString(),
   };
-  const photos = await workbookPictures(pictures, owners, warnings);
-  return { extraction, rows, photos };
+  const { photos, figures } = await workbookPictures(pictures, owners, warnings);
+  if (figures.length)
+    extraction.figures = figures.map(({ jpeg, ...figure }, index) => ({ ...figure, index }));
+  return { extraction, rows, photos, figures };
 }
 
 export function workbookPage(
@@ -389,10 +409,22 @@ export function workbookPage(
   } else if (material || document.mode === 'quote_catalog') {
     const photos = db
       .prepare(
-        "SELECT item,id,slot,origin FROM workbook_image_assets WHERE document_id=? AND sheet=? AND active=1 AND item IN (SELECT value FROM json_each(?)) ORDER BY slot!='主图',slot",
+        `SELECT item,id,slot,origin,
+            (SELECT 1 FROM product_workbook_rows r
+             WHERE r.document_id=a.document_id AND r.sheet=a.sheet AND r.label=a.item COLLATE NOCASE
+             LIMIT 1 OFFSET 1) AS duplicate
+         FROM workbook_image_assets a WHERE document_id=? AND sheet=? AND active=1
+            AND item IN (SELECT value FROM json_each(?)) ORDER BY slot!='主图',slot,id`,
       )
       .all(documentId, sheet, JSON.stringify(rows.map((r) => r.cells[0].value)));
-    for (const row of rows) row.photos = photos.filter((p) => p.item === row.cells[0].value);
+    for (const row of rows)
+      row.photos = photos
+        .filter(
+          (p) =>
+            p.item === row.cells[0].value &&
+            (!p.duplicate || p.origin === '原件 · ' + sheet + ' · 第 ' + row.number + ' 行'),
+        )
+        .map(({ id, slot, origin }) => ({ id, slot, origin }));
   }
   return { rows, total, page, pageSize: 12 };
 }

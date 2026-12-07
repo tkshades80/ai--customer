@@ -38,8 +38,12 @@ def spreadsheet(doc, source):
                     origin = getattr(image.anchor, "_from", None)
                     if origin:
                         key = (sheet.title, origin.row, origin.col)
-                        native_cells[key] = native_cells.get(key, True) and picture_fits_cell(
-                            sheet, image.anchor
+                        fits, previous_end = native_cells.get(key, (True, 0))
+                        end = getattr(image.anchor, "to", None)
+                        cell_end = end.row + bool(end.rowOff) if end else origin.row + 1
+                        native_cells[key] = (
+                            fits and picture_fits_cell(sheet, image.anchor),
+                            max(previous_end, origin.row + 1, cell_end),
                         )
         finally:
             book.close()
@@ -90,14 +94,14 @@ def spreadsheet(doc, source):
                     c.col_span,
                 )
         elif isinstance(item, PictureItem):
+            fits, end_row = native_cells.get((sheet["sheet"], row, col), (box.b == box.t + 1, int(box.b)))
             pictures.append(
                 {
                     "sheet": sheet["sheet"],
                     "row": row + 1,
                     "col": col,
-                    "singleRow": native_cells.get(
-                        (sheet["sheet"], row, col), box.b == box.t + 1
-                    ),
+                    "singleRow": fits,
+                    "endRow": end_row,
                     "image": image_data(item),
                 }
             )

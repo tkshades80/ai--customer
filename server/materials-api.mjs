@@ -1,21 +1,28 @@
 import { quoteRevisionPage } from './supplier-quote-revisions.mjs';
 import { mapQuoteRegion, quoteTemplate } from './quote-mapping.mjs';
 import { supplierPictureId, supplierQuoteTargets } from './supplier-quote-review.mjs';
-import { sourceRows } from './supplier-workbooks.mjs';
+import { quotePreviewPage, sourceRows } from './supplier-workbooks.mjs';
 import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { sendStoredFile } from './file-response.mjs';
 import { listFaq, changeFaq } from './material-faq.mjs';
 import { listReplyFiles } from './reply-files.mjs';
 import { pdfPageImage, regionImage, withPdf } from './parameter-extraction.mjs';
 import { randomUUID } from 'node:crypto';
+import {
+  mkdtempSync,
+  openSync,
+  closeSync,
+  readSync,
+  writeSync,
+  readFileSync,
+  unlinkSync,
+  rmdirSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { MaterialLibrary } from './materials.mjs';
 import { materialType, types } from './material-formats.mjs';
-import {
-  isPagedMaterial,
-  checkMaterialSize,
-  materialPartBytes,
-  videoLimitMiB,
-} from '../src/domain/material-upload.mjs';
+import { isPagedMaterial, materialPartBytes } from '../src/domain/material-upload.mjs';
 import { workbookPage, knowledgePage, workbookType } from './product-workbooks.mjs';
 import { quoteMode } from './quote-catalog.mjs';
 const fail = (n, msg) => Object.assign(new Error(msg), { status: n });
@@ -40,16 +47,14 @@ function processMaterial(jobs, action) {
     .finally(() => setTimeout(() => jobs.delete(processingId), 5 * 60 * 1000).unref());
   return { processingId };
 }
-async function contents(request, name, expected) {
+async function contents(request, expected) {
   const declared = Number(request.headers['content-length']);
-  checkMaterialSize(name, declared);
   if (expected !== undefined && Number.isFinite(declared) && declared !== expected)
     throw fail(400, '素材分段长度无效');
   const chunks = [];
   let size = 0;
   for await (const part of request) {
     size += part.length;
-    checkMaterialSize(name, size);
     if (expected !== undefined && size > expected) throw fail(400, '素材分段长度无效');
     chunks.push(part);
   }
@@ -59,14 +64,17 @@ async function contents(request, name, expected) {
 
 // Keep incomplete uploads outside the library. Only the complete file enters its normal
 // validation, parsing, idempotency and version transaction.
-async function readUpload(request, name, key, target, uploads) {
+async function readUpload(request, key, target, uploads, ensureTarget) {
   const range = request.headers['content-range'];
-  if (range === undefined) return { bytes: await contents(request, name) };
+  if (range === undefined) {
+    const bytes = await contents(request);
+    ensureTarget?.();
+    return { bytes };
+  }
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/u.exec(range);
   if (!match || typeof key !== 'string' || !/^[\w-]{8,128}$/u.test(key))
     throw fail(400, '素材分段或操作编号无效');
   const [start, end, total] = match.slice(1).map(Number);
-  checkMaterialSize(name, total);
   if (
     !Number.isSafeInteger(total) ||
     total <= materialPartBytes ||
@@ -75,39 +83,65 @@ async function readUpload(request, name, key, target, uploads) {
     end !== Math.min(start + materialPartBytes, total) - 1
   )
     throw fail(400, '素材分段范围无效');
-  const part = await contents(request, name, end - start + 1);
+  const part = await contents(request, end - start + 1);
+  ensureTarget?.();
   let entry = uploads.get(key);
   if (!entry) {
     if (start !== 0) throw fail(409, '素材分段已失效，请重新上传');
-    const reserved = [...uploads.values()].reduce((sum, item) => sum + item.buffer.length, 0);
-    if (reserved + total > 2 * videoLimitMiB * 1024 ** 2)
-      throw fail(429, '正在接收其他大文件，请稍后重试');
+    const directory = mkdtempSync(join(tmpdir(), 'shadeflow-material-'));
+    const file = join(directory, 'upload');
+    let fd;
+    try {
+      fd = openSync(file, 'wx+', 0o600);
+    } catch (error) {
+      rmdirSync(directory);
+      throw error;
+    }
+    const dispose = () => {
+      clearTimeout(entry.timer);
+      uploads.delete(key);
+      closeSync(fd);
+      unlinkSync(file);
+      rmdirSync(directory);
+    };
     entry = {
       target,
-      buffer: Buffer.alloc(total),
+      total,
+      fd,
       received: 0,
-      timer: setTimeout(() => uploads.delete(key), 5 * 60 * 1000).unref(),
+      dispose,
+      timer: setTimeout(dispose, 5 * 60 * 1000).unref(),
     };
     uploads.set(key, entry);
   }
-  if (
-    entry.target !== target ||
-    entry.buffer.length !== total ||
-    start > entry.received ||
-    (start < entry.received && !entry.buffer.subarray(start, end + 1).equals(part))
-  )
+  if (entry.target !== target || entry.total !== total || start > entry.received)
     throw fail(409, '素材分段冲突，请重新上传');
-  if (start === entry.received) {
-    part.copy(entry.buffer, start);
+  if (start < entry.received) {
+    const previous = Buffer.allocUnsafe(part.length);
+    if (
+      readSync(entry.fd, previous, 0, previous.length, start) !== previous.length ||
+      !previous.equals(part)
+    )
+      throw fail(409, '素材分段冲突，请重新上传');
+  } else {
+    try {
+      if (writeSync(entry.fd, part, 0, part.length, start) !== part.length)
+        throw fail(503, '素材分段写入失败，请重新上传');
+    } catch (error) {
+      entry.dispose();
+      throw error;
+    }
     entry.received = end + 1;
   }
   if (entry.received < total) {
     entry.timer.refresh();
     return { received: end + 1 };
   }
-  clearTimeout(entry.timer);
-  uploads.delete(key);
-  return { bytes: entry.buffer };
+  try {
+    return { bytes: readFileSync(entry.fd) };
+  } finally {
+    entry.dispose();
+  }
 }
 export async function handleMaterials({
   request,
@@ -222,7 +256,7 @@ export async function handleMaterials({
     throw fail(405, '图片操作不支持此方法');
   }
   const match =
-    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-mapping|quote-targets|quote-revision))?)?)?$/.exec(
+    /^\/(pk_[a-f0-9]{32})(?:\/(versions|restore|extract|document|evidence)(?:\/(pd_[a-f0-9]{64})(?:\/(rows|region|figure|review-image|pdf-page|source-rows|quote-preview|quote-mapping|quote-targets|quote-revision))?)?)?$/.exec(
       path,
     );
   const [, id, op, docId, rows] = match || [];
@@ -231,10 +265,10 @@ export async function handleMaterials({
       throw fail(400, '来源文件分段请求无效');
     const upload = await readUpload(
       request,
-      q.name || '',
       request.headers['idempotency-key'],
       url.pathname + url.search,
       uploads,
+      () => library.get(id),
     );
     if (!upload.bytes) return json(response, 202, upload);
     const result = await library.attachEvidence(id, {
@@ -255,7 +289,13 @@ export async function handleMaterials({
     const key = request.headers['idempotency-key'];
     if (parts !== (request.headers['content-range'] !== undefined))
       throw fail(400, '素材分段请求无效');
-    const upload = await readUpload(request, name, key, url.pathname + url.search, uploads);
+    const upload = await readUpload(
+      request,
+      key,
+      url.pathname + url.search,
+      uploads,
+      id ? () => library.get(id) : undefined,
+    );
     if (!upload.bytes) return json(response, 202, upload);
     let workbookMappings;
     if (q.mappings) {
@@ -297,6 +337,15 @@ export async function handleMaterials({
   }
   if (id && !op) {
     if (method === 'GET') return json(response, 200, library.detail(id, q.revision));
+    if (method === 'DELETE') {
+      const { version } = (await readJson(request)) ?? {};
+      library.delete(id, version);
+      for (const upload of uploads.values()) {
+        if (upload.target.startsWith('/api/v1/materials/' + id + '/')) upload.dispose();
+      }
+      onChange?.();
+      return json(response, 200, { ok: true });
+    }
     if (method === 'PATCH') {
       const value = library.edit(id, await readJson(request, 4 * 1024 * 1024));
       onChange?.();
@@ -338,7 +387,8 @@ export async function handleMaterials({
       current.documentIds?.[0] === docId &&
       (current.quoteRevisionSet || document?.extraction?.quoteRegions) &&
       [workbookType, legacyWorkbookType].includes(document?.contentType) &&
-      (q.reparse === '1' || current.quoteRevisionSet);
+      (q.reparse === '1' || current.quoteRevisionSet) &&
+      (!q.mode || q.mode === quoteMode);
     const extract = async (onPage) => {
       if (supplierRevision) {
         const expected = q.version === undefined ? current.version : Number(q.version);
@@ -350,13 +400,23 @@ export async function handleMaterials({
         onChange?.();
         return { ok: true, version: saved.version };
       }
+      if (q.reparse === '1') {
+        const result = await library.reparse(id, docId, {
+          env: getEnv(),
+          fetchImpl,
+          onPage,
+          mode: q.mode,
+          version: q.version === undefined ? undefined : Number(q.version),
+        });
+        onChange?.();
+        return result;
+      }
       await knowledge.documents.extract(id, docId, {
         env: getEnv(),
         fetchImpl,
         material: true,
         onPage,
         mode: q.mode,
-        reparse: q.reparse === '1',
       });
       return { ok: true };
     };
@@ -375,6 +435,11 @@ export async function handleMaterials({
       sourceRows(knowledge.documents.workbookBytes(id, docId), q.sheet, q.start, q.focus),
     );
   if (id && op === 'document' && docId && method === 'GET') {
+    if (rows === 'quote-preview') {
+      const product = library.atVersion(id, q.revision);
+      if (!product.documentIds?.includes(docId)) throw fail(404, '该版本没有此报价原件');
+      return json(response, 200, quotePreviewPage(knowledge.documents.workbookBytes(id, docId), q));
+    }
     if (rows === 'quote-revision') {
       const product = library.atVersion(id, q.revision);
       if (!product.documentIds?.includes(docId)) throw fail(404, '该版本没有此报价原件');
@@ -394,7 +459,7 @@ export async function handleMaterials({
       if (!picture) throw fail(404, '原文配图不存在');
       response.writeHead(200, {
         'Content-Type': 'image/jpeg',
-        'Cache-Control': 'private, max-age=300',
+        'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       });
       return response.end(Buffer.from(picture.jpeg));
@@ -404,18 +469,20 @@ export async function handleMaterials({
       const file = knowledge.documents.get(id, docId);
       if (file.contentType !== types.pdf || !Number.isSafeInteger(page) || page < 1)
         throw fail(404, 'PDF 原页不存在');
-      const pixels = await withPdf(file.bytes, async (document) => {
-        if (page > document.getPageCount()) throw fail(404, 'PDF 原页不存在');
+      const { pixels, total } = await withPdf(file.bytes, async (document) => {
+        const total = document.getPageCount();
+        if (page > total) throw fail(404, 'PDF 原页不存在');
         const original = document.getPage(page - 1);
         try {
-          return await pdfPageImage(original);
+          return { pixels: await pdfPageImage(original), total };
         } finally {
           original.close();
         }
       });
       response.writeHead(200, {
         'Content-Type': 'image/png',
-        'Cache-Control': 'private, max-age=300',
+        'X-Total-Pages': total,
+        'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       });
       return response.end(pixels);
@@ -457,7 +524,7 @@ export async function handleMaterials({
       const png = await regionImage(doc, candidate.page, candidate.box, candidate.ref);
       response.writeHead(200, {
         'Content-Type': 'image/png',
-        'Cache-Control': 'private, max-age=300',
+        'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       });
       return response.end(png);

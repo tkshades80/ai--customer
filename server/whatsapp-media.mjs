@@ -2,7 +2,6 @@ import { withPdf, pdfPageImage } from './parameter-extraction.mjs';
 import { convertDocument } from './docling.mjs';
 import { checkOfficeArchive } from './product-workbooks.mjs';
 import { createHash } from 'node:crypto';
-import { documentLimitMiB, videoLimitMiB } from '../src/domain/material-upload.mjs';
 import { whatsappError } from './whatsapp-api.mjs';
 
 const extensions = new Map(
@@ -30,7 +29,7 @@ const extensions = new Map(
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
   }),
 );
-const limit = (type) => (type === 'video' ? videoLimitMiB : documentLimitMiB) * 1024 ** 2;
+const limit = (type) => (type === 'video' ? 80 : 50) * 1024 ** 2;
 
 export function queueMedia(inbox, id, event) {
   const { media, type } = event;

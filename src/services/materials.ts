@@ -6,7 +6,7 @@ export type ParseMode =
   | 'model_parameters'
   | 'quote_catalog'
   | 'asset_only';
-import { checkMaterialSize, materialPartBytes } from '../domain/material-upload.mjs';
+import { materialPartBytes } from '../domain/material-upload.mjs';
 
 export const materialFormats = [
   'PDF',
@@ -138,6 +138,8 @@ export type QuoteTarget = {
 };
 export type QuotePictureUse = 'pending' | 'main' | 'detail' | 'shared' | 'reference';
 export type QuoteFigure = {
+  row?: number;
+  endRow?: number;
   label: string;
   source: string;
   index: number;
@@ -232,7 +234,7 @@ export type StoredDocument = {
     };
     productFields?: ProductField[];
     parameters?: ModelParameter[];
-    facts: { text: string; page: number; location: string }[];
+    facts: { text: string; page: number; location: string; source?: 'vision' }[];
     warnings: string[];
     quoteRegions?: QuoteRegion[];
     sheets?: {
@@ -383,7 +385,6 @@ export async function uploadMaterial(
   onPage?: ExtractionProgress,
 ) {
   if (/\.doc$/iu.test(file.name)) throw new Error('请在 Word 中另存为 .docx，再上传原件');
-  checkMaterialSize(file.name, file.size);
   const mode = /\.mp4$/iu.test(file.name)
     ? 'asset_only'
     : (options.mode === 'rich_layout_recognition' &&
@@ -459,7 +460,6 @@ async function uploadBytes<Result>(
   }
 }
 export async function attachParameterSource(id: string, version: number, file: File) {
-  checkMaterialSize(file.name, file.size);
   return uploadBytes<{ version: number }>(
     file,
     '/' + id + '/evidence',
