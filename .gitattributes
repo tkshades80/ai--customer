@@ -5,6 +5,8 @@ src/demo export-ignore
 tests/fixtures/acquisition-sources export-ignore
 tests/local-source-preview.test.mjs export-ignore
 tests/cloud-source-preview.test.mjs export-ignore
+tests/customs-gateway-browser.test.mjs export-ignore
+tests/customs-gateway.test.mjs export-ignore
 # WhatsApp 本机验收替身和测试凭据不随应用发布。
 tests/helpers/whatsapp-fixture.mjs export-ignore
 tests/whatsapp-*.test.mjs export-ignore
