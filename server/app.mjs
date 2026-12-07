@@ -44,6 +44,7 @@ import {
 } from './acquisition-reviews.mjs';
 import { createAcquisitionProvider } from './acquisition-provider.mjs';
 import { ApiConnections } from './api-connections.mjs';
+import { createCustomsGateway } from './customs-gateway.mjs';
 import { AcquisitionSchedules } from './acquisition-schedules.mjs';
 import { ProductCatalog } from './product-catalog.mjs';
 import { workbookPage } from './product-workbooks.mjs';
@@ -184,6 +185,7 @@ export function createApp({
     Boolean(env.RELEASE_MAINTENANCE_PATH && existsSync(env.RELEASE_MAINTENANCE_PATH));
   let apiRequests = 0;
   const connections = new ApiConnections({ env, path: env.CONNECTIONS_PATH });
+  const customs = createCustomsGateway({ connections, env, fetchImpl });
   const mailTracking = new MailTrackingSettings(connections);
   let provider = createAcquisitionProvider({
     isMaintaining,
@@ -823,6 +825,14 @@ export function createApp({
           }
           throw new ApiError(405, '不支持此邮件回流设置操作');
         }
+        if (url.pathname === '/api/v1/connections/customs') {
+          if (request.method === 'GET') return json(response, 200, customs.view());
+          if (request.method === 'PUT')
+            return json(response, 200, customs.save(await readJson(request, 8192)));
+          throw new ApiError(405, '不支持的海关连接操作');
+        }
+        if (url.pathname === '/api/v1/connections/customs/test' && request.method === 'POST')
+          return json(response, 200, await customs.test(await readJson(request, 8192)));
         if (url.pathname === '/api/v1/connections') {
           if (request.method === 'GET') return json(response, 200, connections.view());
           if (request.method === 'PUT') {
@@ -987,6 +997,8 @@ export function createApp({
           return json(response, 200, { product, feishu: await productMirror().sync(product) });
         }
         const prefix = '/api/v1/acquisition';
+        if (url.pathname === `${prefix}/customs/shipments` && request.method === 'POST')
+          return json(response, 200, await customs.query(await readJson(request, 8192)));
         if (url.pathname === `${prefix}/platform-filters/test` && request.method === 'POST') {
           const input = await readJson(request, 32 * 1024);
           return json(

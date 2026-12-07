@@ -102,6 +102,7 @@
   font-weight: 600;
 }
 .src-fields input,
+.src-fields select,
 .src-map select,
 .src-runhead select,
 .src-preview select {
