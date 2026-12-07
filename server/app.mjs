@@ -25,6 +25,7 @@ import {
 } from './initial-page.mjs';
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
+import { checkHunter, HunterResearch } from './hunter-research.mjs';
 import { ContactDirectory, contactFileBytes } from './contact-directory.mjs';
 import { CustomerExports } from './customer-exports.mjs';
 import { reviewWebsiteContacts } from './contact-website-review.mjs';
@@ -195,6 +196,7 @@ export function createApp({
   const brandingCache = new BrandingCache({ path: env.BRANDING_CACHE_PATH, ...brandingOptions });
   let leadLibrary;
   let customerExports;
+  let hunterResearch;
   let leadPerformance = new LeadPerformance();
   const library = () => {
     if (!leadLibrary) {
@@ -603,7 +605,10 @@ export function createApp({
                   provider.snapshotCleanupPending(),
               ),
             ),
-            direct: Number(Boolean(directTask)) + activeReviews.size,
+            direct:
+              Number(Boolean(directTask)) +
+              activeReviews.size +
+              Number(Boolean(hunterResearch?.running)),
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
             whatsapp: Number(Boolean(whatsapp?.work || whatsapp?.mediaWork)),
@@ -823,6 +828,12 @@ export function createApp({
           }
           throw new ApiError(405, '不支持此邮件回流设置操作');
         }
+        if (url.pathname === '/api/v1/connections/hunter/check' && request.method === 'POST')
+          return json(
+            response,
+            200,
+            await checkHunter(connections.environment().HUNTER_API_KEY, fetchImpl),
+          );
         if (url.pathname === '/api/v1/connections') {
           if (request.method === 'GET') return json(response, 200, connections.view());
           if (request.method === 'PUT') {
@@ -839,6 +850,7 @@ export function createApp({
               keys.every(
                 (key) =>
                   key === 'MATERIAL_DEEPSEEK_API_KEY' ||
+                  key === 'HUNTER_API_KEY' ||
                   (!productKnowledge?.documents.running.size &&
                     /^DOCUMENT_MODEL_(BASE_URL|API_KEY|MODEL)$/.test(key)),
               );
@@ -847,6 +859,7 @@ export function createApp({
             const document = productKnowledge?.documents.running.keys().next().value;
             const blocker =
               directTask ||
+              (hunterResearch?.running && 'Hunter 联系人查询正在执行') ||
               (review && `获客企业核实（${review}）正在执行`) ||
               (business.active && '客户业务写入正在执行') ||
               (business.syncing && '客户业务同步正在执行') ||
@@ -859,6 +872,7 @@ export function createApp({
             leadLibrary?.close();
             leadLibrary = undefined;
             customerExports = undefined;
+            hunterResearch = undefined;
             leadPerformance = new LeadPerformance();
             overview.reset();
             business.reset();
@@ -1181,6 +1195,33 @@ export function createApp({
           if (action === 'download' && request.method === 'GET')
             return await manager.download(response, id, number);
           throw new ApiError(405, '不支持的导出操作');
+        }
+        const hunterRoute = url.pathname.match(
+          /^\/api\/v1\/leads\/hunter(?:\/([a-f0-9-]{36})(?:\/(retry|preview|confirm))?)?$/,
+        );
+        if (hunterRoute) {
+          const [, id, action] = hunterRoute;
+          const manager = hunter();
+          if (!id && request.method === 'GET')
+            return json(response, 200, {
+              configured: Boolean(connections.environment().HUNTER_API_KEY?.trim()),
+              jobs: manager.list(url.searchParams.get('customer')),
+            });
+          if (!id && request.method === 'POST') {
+            const input = await readJson(request);
+            return json(response, 202, manager.submit(input?.ids, input?.scope));
+          }
+          if (id && !action && request.method === 'GET') {
+            manager.wake();
+            return json(response, 200, manager.get(id));
+          }
+          if (action === 'retry' && request.method === 'POST')
+            return json(response, 202, manager.retry(id));
+          if (action === 'preview' && request.method === 'GET')
+            return json(response, 200, manager.preview(id));
+          if (action === 'confirm' && request.method === 'POST')
+            return json(response, 200, manager.confirm(id, (await readJson(request))?.token));
+          throw new ApiError(405, '不支持此 Hunter 查询操作');
         }
         const directoryBatchRoute = url.pathname.match(
           /^\/api\/v1\/leads\/contact-directory\/(preview|confirm|pending)$/,
@@ -1763,6 +1804,14 @@ export function createApp({
       () => business.state().store.development(),
       isMaintaining,
     ));
+  const hunter = () =>
+    (hunterResearch ??= new HunterResearch(library(), {
+      key: () => connections.environment().HUNTER_API_KEY,
+      fetchImpl,
+      isMaintaining,
+      reviewWebsite: (lead, names) =>
+        reviewWebsiteContacts(lead, provider.savedContactEvidence(lead), readContactWebsite, names),
+    }));
   const startBackground = () => {
     if (backgroundStarted || isMaintaining()) return;
     backgroundStarted = true;
@@ -1780,6 +1829,7 @@ export function createApp({
       else {
         startBackground();
         exports().wake();
+        if (hunterResearch || connections.environment().HUNTER_API_KEY) hunter().wake();
         void provider.maintainPageSnapshots()?.catch((error) => {
           console.error('官网快照清理失败：' + error.message);
         });
@@ -1805,7 +1855,12 @@ export function createApp({
       productKnowledge?.close();
       await provider.close();
     };
-    const pending = [batch?.close(), business.close(), whatsapp?.close()].filter(Boolean);
+    const pending = [
+      batch?.close(),
+      business.close(),
+      whatsapp?.close(),
+      hunterResearch?.running,
+    ].filter(Boolean);
     cleanupWork = Promise.allSettled(pending).then(cleanup);
     void cleanupWork.catch((error) => console.error(error.message));
     schedules?.close();

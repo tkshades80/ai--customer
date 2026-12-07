@@ -28,6 +28,7 @@ export type ContactOwner = {
 export type Directory = {
   revision: number;
   owners: ContactOwner[];
+  company_whatsapp?: { value: string; source_url: string; quote: string }[];
   former_website?: string;
   review: {
     reviewed_at: string;
@@ -99,4 +100,55 @@ export const contactDirectory = {
   confirm: (file: unknown, token: string) =>
     request<ContactPreview>('contact-directory/confirm', 'POST', { file, token }),
   pending: (offset = 0) => request<PendingBatch[]>('contact-directory/pending?offset=' + offset),
+};
+
+export type HunterJob = {
+  id: string;
+  created_at: string;
+  items: {
+    id: string;
+    name: string;
+    status: 'queued' | 'found' | 'no_result' | 'skipped' | 'failed';
+    message?: string;
+    people?: {
+      name: string;
+      title: string;
+      email: string;
+      purchasing: boolean;
+      verification: string;
+      inferred: boolean;
+      phone?: string;
+      linkedin?: string;
+      sources: string[];
+    }[];
+    whatsapp?: { url: string; source_url: string; owner: string; company: boolean }[];
+  }[];
+  confirmed?: ContactPreview;
+};
+export type HunterHistory = {
+  configured: boolean;
+  jobs: {
+    id: string;
+    created_at: string;
+    companies: string[];
+    total: number;
+    completed: number;
+    confirmed: boolean;
+  }[];
+};
+export const hunter = {
+  async check() {
+    const response = await fetch('/api/v1/connections/hunter/check', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Hunter 连接测试失败');
+    return data as { plan: string; credits: number | null; searches: number | null };
+  },
+  history: (id?: string) =>
+    request<HunterHistory>('hunter' + (id ? '?customer=' + encodeURIComponent(id) : '')),
+  submit: (ids: string[], scope?: string) => request<HunterJob>('hunter', 'POST', { ids, scope }),
+  detail: (id: string) => request<HunterJob>('hunter/' + id),
+  retry: (id: string) => request<HunterJob>('hunter/' + id + '/retry', 'POST'),
+  preview: (id: string) => request<ContactPreview>('hunter/' + id + '/preview'),
+  confirm: (id: string, token: string) =>
+    request<ContactPreview>('hunter/' + id + '/confirm', 'POST', { token }),
 };

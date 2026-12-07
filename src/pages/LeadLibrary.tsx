@@ -16,6 +16,7 @@ import { Badge, Empty, Modal } from '../components/ui';
 import { CompanyLogo } from '../components/CompanyLogo';
 import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
 import { ContactActionMenu } from '../components/ContactActionMenu';
+import { HunterResearchModal } from '../components/HunterResearchModal';
 import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerExport } from '../components/CustomerExport';
 import { CustomerProfile } from '../components/CustomerProfile';
@@ -69,7 +70,7 @@ export function LeadLibrary({
   const [deleteTarget, setDeleteTarget] = useState<Prospect | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
-  const [transfer, setTransfer] = useState<'csv' | 'ai' | 'history' | 'import'>();
+  const [transfer, setTransfer] = useState<'csv' | 'ai' | 'history' | 'import' | 'hunter'>();
   const [contactSelection, setContactSelection] = useState<string[]>([]);
   const [query, setQuery] = useState(params.get('q') || '');
   const [market, setMarket] = useState('');
@@ -219,6 +220,9 @@ export function LeadLibrary({
     <>
       <PageHeading eyebrow="CUSTOMER LIBRARY" title="客户库">
         <div className="library-transfer-actions">
+          <button className="btn secondary" type="button" onClick={() => setTransfer('hunter')}>
+            批量查找联系人
+          </button>
           <ContactActionMenu
             label="导出客户"
             actions={[
@@ -653,6 +657,7 @@ export function LeadLibrary({
                       <ContactDirectoryPanel
                         key={viewed.id}
                         lead={viewed}
+                        scope={remote?.scope}
                         originalLoading={!viewed.contactResponsibilitiesLoaded && !detailError}
                       />
                     )}
@@ -667,8 +672,15 @@ export function LeadLibrary({
           </div>
         </Modal>
       )}
+      {transfer === 'hunter' && (
+        <HunterResearchModal
+          ids={contactSelection}
+          scope={remote?.scope}
+          onClose={() => setTransfer(undefined)}
+        />
+      )}
       {transfer === 'import' && <ContactTransfer onClose={() => setTransfer(undefined)} />}
-      {transfer && transfer !== 'import' && (
+      {transfer && transfer !== 'import' && transfer !== 'hunter' && (
         <CustomerExport
           mode={transfer}
           selected={contactSelection}

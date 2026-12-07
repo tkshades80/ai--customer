@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { HunterResearchModal } from './HunterResearchModal';
 import { Plus, RefreshCw } from 'lucide-react';
 import { formatBeijingTime } from '../domain/date-time.mjs';
 import {
@@ -109,11 +110,14 @@ function ContactEditor({
 export function ContactDirectoryPanel({
   lead,
   originalLoading,
+  scope,
 }: {
   lead: Prospect;
   originalLoading?: boolean;
+  scope?: string;
 }) {
   const [directory, setDirectory] = useState<Directory>();
+  const [researching, setResearching] = useState(false);
   const [editor, setEditor] = useState<ContactOwner>();
   const [busy, setBusy] = useState<'reading' | 'reviewing' | 'saving' | ''>('reading');
   const [error, setError] = useState('');
@@ -149,6 +153,15 @@ export function ContactDirectoryPanel({
   const live = review?.pages.filter((page) => page.live).length || 0;
   return (
     <div className="contact-directory">
+      {researching && (
+        <HunterResearchModal
+          ids={[lead.id]}
+          customer={lead.id}
+          scope={scope}
+          onClose={() => setResearching(false)}
+          onConfirmed={refresh}
+        />
+      )}
       {error && (
         <div role="alert" className="directory-error">
           {error}{' '}
@@ -193,6 +206,9 @@ export function ContactDirectoryPanel({
               )}
             </div>
             <div className="contact-buttons">
+              <button type="button" className="btn secondary" onClick={() => setResearching(true)}>
+                查找联系人
+              </button>
               <button
                 type="button"
                 className="btn secondary"

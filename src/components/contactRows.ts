@@ -51,6 +51,21 @@ export function contactRows(lead: Prospect, directory?: Directory) {
     const key = socialKey(href);
     rows.set(key, { key, type: 'social', platform, href, value: href, sources: [] });
   }
+  for (const channel of directory?.company_whatsapp || []) {
+    const href = 'https://wa.me/' + channel.value.replace(/\D/g, '');
+    const key = socialKey(href);
+    const row: ContactRow = {
+      key,
+      type: 'social',
+      platform: 'WhatsApp',
+      href,
+      value: href,
+      identity: '公司',
+      sources: [],
+    };
+    addSource(row, channel.source_url, channel.quote);
+    rows.set(key, row);
+  }
   const published = new Map<string, ContactRow>();
   for (const item of directory?.review?.entries || []) {
     if (item.type !== 'email' && item.type !== 'phone') continue;

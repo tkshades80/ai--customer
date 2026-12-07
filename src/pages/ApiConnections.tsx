@@ -17,10 +17,12 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  UsersRound,
 } from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
 import { Badge } from '../components/ui';
 import { useWorkspace } from '../app/WorkspaceProvider';
+import { hunter } from '../services/contactDirectory';
 import { connectionsApi } from '../services/acquisition';
 import { leadLibrary } from '../services/leadLibrary';
 import type { ConnectionSettings, WebSearchConnectionInput } from '../domain/types';
@@ -38,12 +40,20 @@ const DemoCustomsPage =
     : null;
 const connectionViews = [
   { id: 'search', label: '搜索 API', icon: Globe2 },
+  { id: 'hunter', label: '联系人查询', icon: UsersRound },
   { id: 'customs', label: '海关数据', icon: Ship },
   { id: 'feishu', label: '飞书同步', icon: Database },
   { id: 'models', label: '大语言模型 API', icon: Sparkles },
   { id: 'mail-return', label: '邮件回流', icon: Mail },
 ];
 const groups = [
+  {
+    title: 'Hunter',
+    icon: UsersRound,
+    view: 'hunter',
+    prefix: 'HUNTER_',
+    detail: '按已核实的公司官网查找采购负责人、高管和工作邮箱。',
+  },
   {
     title: '企业研究 · 大语言模型',
     icon: Sparkles,
@@ -102,6 +112,7 @@ export function ApiConnections() {
   const searchRowSequence = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [hunterStatus, setHunterStatus] = useState('');
   const fields = settings ? connectionFormFields(settings, form) : [];
   const searchRows: SearchConnectionDraft[] =
     searchDraft ??
@@ -113,6 +124,7 @@ export function ApiConnections() {
     })) ??
     [];
   function accept(value: ConnectionSettings) {
+    setHunterStatus('');
     setSettings(value);
     setForm(createConnectionForm());
     setSearchDraft(null);
@@ -167,6 +179,25 @@ export function ApiConnections() {
       notify('API 配置已保存');
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function checkHunter() {
+    setBusy(true);
+    setError('');
+    setHunterStatus('');
+    try {
+      const result = await hunter.check();
+      const balance =
+        result.credits !== null
+          ? '剩余积分 ' + result.credits
+          : result.searches !== null
+            ? '剩余搜索额度 ' + result.searches
+            : '';
+      setHunterStatus(['Hunter 连接成功', result.plan, balance].filter(Boolean).join(' · '));
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -366,6 +397,22 @@ export function ApiConnections() {
                 <Plus size={15} /> 添加搜索连接
               </button>
             </section>
+          )}
+          {view.id === 'hunter' && settings && (
+            <div className="directory-actions">
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => void checkHunter()}
+                disabled={
+                  busy ||
+                  !settings.fields.find((field) => field.key === 'HUNTER_API_KEY')?.configured
+                }
+              >
+                测试已保存的 Hunter 连接
+              </button>
+              {hunterStatus && <span role="status">{hunterStatus}</span>}
+            </div>
           )}
           {settings &&
             groups

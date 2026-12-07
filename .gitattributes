@@ -46,3 +46,8 @@ tests/fixtures/document-review-recognition.mjs export-ignore
 tests/fixtures/legacy-supplier-quote.xls export-ignore
 tests/fixtures/*.pdf binary
 vendor/docling/** -text
+# Hunter 的模拟服务、数据、密钥及验收工具仅用于本地。
+scripts/acceptance-hunter.mjs export-ignore
+scripts/verify-hunter-browser.mjs export-ignore
+tests/hunter-research.test.mjs export-ignore
+docs/hunter-local-acceptance.md export-ignore

@@ -12,6 +12,7 @@ import {
 } from './acquisition-config.mjs';
 
 const fields = [
+  ['HUNTER_API_KEY', 'Hunter API Key', true],
   ['WEB_SEARCH_PROVIDER', '网页检索提供方', false, webSearchProviders],
   ['WEB_SEARCH_BASE_URL', '网页检索 API 基础地址', false],
   ['WEB_SEARCH_API_KEY', '网页检索 API Key', true],

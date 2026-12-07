@@ -1,0 +1,7 @@
+# Hunter 联系人查询本地验收
+
+- 入口为 [本地验收工作台](http://127.0.0.1:54973/leads)。同一套生产构建及后端使用临时 SQLite，Hunter 和官网读取由本地夹具提供。无需登录工作台。
+- 从「批量查找联系人」进入配置，将本地测试密钥 `hunter-local-acceptance` 保存到「API 连接 → 联系人查询」，点击「测试已保存的 Hunter 连接」。测试账户显示 50 个剩余积分。测试密钥仅用于本机验收环境。
+- 选择 Harbour Blinds、Cove Awnings、Plain Shades。Harbour 应找到 Alex Reeves 和备选 Jamie Clark，只有 Alex 的工作邮箱和个人 WhatsApp 可写入，另有一个公司的 WhatsApp。Cove 第一次因模拟限流失败，点击「重试失败的 1 家」后找到 Morgan Wilson 和其工作邮箱。Plain 查无目标联系人。
+- 预览应有 4 项可写入。确认后打开 Harbour 的「联系方式」，核对个人与公司 WhatsApp 各自归属。再次单家查 Harbour，预览显示重复项。
+- 重新启动本地验收脚本可恢复未配置和首次限流状态。真实账户需要实际 Hunter API Key，并使用运行环境的正式官网数据。
