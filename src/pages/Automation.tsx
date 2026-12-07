@@ -60,12 +60,12 @@ import { formatBeijingTime } from '../domain/date-time.mjs';
 import { ScheduledAcquisition } from './ScheduledAcquisition';
 import { ExecutionRecords } from './ExecutionRecords';
 
-import { AcquisitionSources } from '../components/AcquisitionSources';
+import { LiveSourceOptions } from '../components/CustomsShipments';
 import { defaultConfig, labels, type Source } from '../domain/acquisition-sources';
 const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources';
 const SourceOptions = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.DemoSourceOptions })))
-  : AcquisitionSources;
+  : LiveSourceOptions;
 const SourceResults = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceResults })))
   : null;
@@ -142,7 +142,9 @@ const DirectoryPrototype =
     ? lazy(() => import('./DirectoryPrototype'))
     : null;
 
-export function Automation() {
+export function Automation({
+  customsSettingsOpen = false,
+}: { customsSettingsOpen?: boolean } = {}) {
   const { notify } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const editId = params.get('edit');
@@ -420,9 +422,11 @@ export function Automation() {
   const sourceError = !localDemo
     ? !config.sources.length
       ? '至少选择一种获客来源'
-      : config.sources.some((s) => s !== 'web')
-        ? '所选来源暂不可执行。取消选中其他来源后可运行官网获客。'
-        : ''
+      : config.sources.some((s) => s === 'fair' || s === 'directory')
+        ? '展会和行业名录暂不可加入任务。取消勾选后可运行官网获客。'
+        : !config.sources.includes('web')
+          ? '海关提单可在上方查询。提交自动获客任务请勾选官网。'
+          : ''
     : config.sources.includes('customs') && !customsConnected
       ? '请先配置海关数据并测试连接'
       : !config.sources.length
@@ -703,7 +707,15 @@ export function Automation() {
       </div>
       <div className="acq-summary-block">
         <h3>获客来源</h3>
-        <p>{config.sources.map((s) => labels[s]).join('、') || '尚未选择'}</p>
+        <p>
+          {config.sources
+            .filter((s) => localDemo || s === 'web')
+            .map((s) => labels[s])
+            .join('、') || '尚未选择'}
+        </p>
+        {!localDemo && config.sources.includes('customs') && config.sources.includes('web') && (
+          <small>提单查询结果在「海关查询」中查看。</small>
+        )}
         {sourceError && <small>{sourceError}</small>}
       </div>
       <button
@@ -867,6 +879,8 @@ export function Automation() {
                       },
                     }}
                     country={input.country}
+                    countries={marketCountries}
+                    customsSettingsOpen={customsSettingsOpen}
                     products={productFilters}
                     pending={(s, b) => setUnconfirmed((v) => ({ ...v, [s]: b }))}
                   />

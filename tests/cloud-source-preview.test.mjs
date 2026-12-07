@@ -34,9 +34,10 @@ for (const width of [1280, 373]) {
         await preview.getByRole('table').waitFor();
         assert.ok(await preview.getByRole('button', { name: '确认加入任务' }).isDisabled());
       }
-      await task.getByRole('link', { name: '查看海关连接' }).click();
+      await task.getByRole('link', { name: '配置海关连接' }).click();
       await page.getByRole('heading', { name: '海关数据', exact: true }).waitFor();
-      assert.ok(await page.getByLabel('API 密钥', { exact: false }).isDisabled());
+      await page.getByLabel('API 密钥', { exact: false }).waitFor();
+      assert.ok(await page.getByLabel('API 密钥', { exact: false }).isEnabled());
       assert.ok(await page.getByRole('button', { name: '保存配置' }).isDisabled());
       assert.ok(await page.getByRole('button', { name: '测试连接' }).isDisabled());
       await page.getByRole('link', { name: '返回原任务' }).click();
@@ -49,7 +50,7 @@ for (const width of [1280, 373]) {
           .getByRole('table')
           .waitFor();
       }
-      await page.getByText('所选来源暂不可执行。取消选中其他来源后可运行官网获客。').waitFor();
+      await page.getByText('展会和行业名录暂不可加入任务。取消勾选后可运行官网获客。').waitFor();
       assert.equal(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         true,

@@ -1,6 +1,6 @@
 import { MailTrackingSettings } from '../components/MailTrackingSettings';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { CustomsConnectionPage } from '../components/CustomsConnectionPage';
+import { LiveCustomsConnectionPage } from '../components/CustomsConnectionPage';
 import { SectionWorkspace } from '../components/SectionWorkspace';
 import { lazy, useEffect, useRef, useState } from 'react';
 import {
@@ -534,7 +534,7 @@ export function ApiConnections() {
           DemoCustomsPage ? (
             <DemoCustomsPage />
           ) : (
-            <CustomsConnectionPage />
+            <LiveCustomsConnectionPage />
           )
         ) : view.id === 'contact-lookup' ? (
           <ContactConnectionSettingsPanel />
