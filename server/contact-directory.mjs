@@ -30,6 +30,57 @@ const sharedEmail =
 const generalEmail =
   /^(?:info|contact|hello|office|enquir(?:y|ies)|inquir(?:y|ies)|general|reception|admin|help)(?:[\d._+-]|$)/i;
 
+export function hasNamedProcurementEmail(lead, owners) {
+  const available = (value) => {
+    const email = directoryChannel('email', value, lead.market)?.value;
+    return (
+      email &&
+      !sharedEmail.test(email.split('@')[0]) &&
+      !(lead.emailChecks || []).some(
+        (check) =>
+          check.value === email && ['company', 'mismatch', 'link_only'].includes(check.status),
+      )
+    );
+  };
+  if (
+    owners.some(
+      (owner) =>
+        owner.kind === 'person' &&
+        personName(owner.name) &&
+        owner.title &&
+        owner.channels.some(
+          (channel) =>
+            channel.type === 'email' &&
+            available(channel.value) &&
+            ((channel.confirmed && purchasing.test(owner.title)) ||
+              (owner.role === 'buyer' && departmentPurpose(channel.purpose) && !channel.exclusion)),
+        ),
+    )
+  )
+    return true;
+  return (lead.contactEvidence || []).some((entry) => {
+    if (
+      entry.kind !== 'email' ||
+      !entry.quote ||
+      !officialSource(entry.source_url, lead) ||
+      !available(entry.value)
+    )
+      return false;
+    const roles = entry.responsibilities || [];
+    return (
+      roles.length === 1 &&
+      roles.some(
+        (role) =>
+          role.group === 'procurement' &&
+          !role.inferred &&
+          personName(role.name || '') &&
+          role.original_title &&
+          officialSource(role.source_url, lead),
+      )
+    );
+  });
+}
+
 export function sourceLink(value) {
   const url = URL.parse(text(value, 2000));
   return url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
@@ -158,6 +209,7 @@ function channelInQuote(owner, channel) {
     return (channel.quote.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || []).some(
       (email) => email.toLowerCase() === channel.value,
     );
+  if (channel.type === 'whatsapp') return channel.quote.includes(channel.value);
   const international = channel.value.split(' ext. ')[0].replace(/\D/g, '');
   const national = channel.value.split(' ')[1];
   const extension = channel.value.split(' ext. ')[1];
@@ -172,7 +224,8 @@ function channelInQuote(owner, channel) {
 }
 
 function ineligible(owner, channel, lead) {
-  if (channel.type === 'whatsapp') return 'WhatsApp 号码归属待核实';
+  if (channel.type === 'whatsapp' && !officialEvidence(channel.source_url, lead))
+    return 'WhatsApp 号码缺少官网归属依据';
   if (!owner.source_url || !owner.quote || !channel.source_url || !channel.quote)
     return '缺少任职或渠道归属的来源和依据';
   if (owner.role === 'unknown') return '开发角色待确认';
@@ -242,7 +295,8 @@ function sanitizeOwner(raw, origin) {
 function sanitizeChannel(raw, lead, origin) {
   const channel = directoryChannel(raw?.type, raw?.value, lead.market);
   if (raw?.type === 'whatsapp') {
-    if (origin !== 'manual') throw fail(400, 'WhatsApp 仅支持在客户档案中手动录入');
+    if (origin !== 'manual' && origin !== 'hunter')
+      throw fail(400, 'WhatsApp 仅支持在客户档案中手动录入');
     if (!channel) throw fail(400, '请填写带国家区号的 WhatsApp 号码或有效的 wa.me 链接');
   }
   if (!channel || !Object.hasOwn(contactPurposes, raw.purpose)) {
@@ -388,7 +442,15 @@ export class ContactDirectory {
       }
       delete review.rejected;
     }
-    return { revision: state.revision, former_website: state.former_website, owners, review };
+    return {
+      revision: state.revision,
+      former_website: state.former_website,
+      owners,
+      review,
+      ...(state.former_website === undefined && state.company_whatsapp?.length
+        ? { company_whatsapp: state.company_whatsapp }
+        : {}),
+    };
   }
 
   write(lead, state) {
@@ -440,6 +502,14 @@ export class ContactDirectory {
         if (input.confirmed !== true) throw fail(400, '请先核实联系方式及其归属');
         return { ...channel, confirmed: true };
       });
+      if (
+        channels.some(
+          (channel) =>
+            channel.type === 'whatsapp' &&
+            state.company_whatsapp?.some(({ value }) => value === channel.value),
+        )
+      )
+        throw fail(409, '此 WhatsApp 已登记为公司的公开渠道');
       if (new Set(channels.map((channel) => channel.key)).size !== channels.length)
         throw fail(400, '同一联系人下有重复渠道');
       for (const other of state.owners.filter((item) => item !== previous)) {
@@ -495,12 +565,12 @@ export class ContactDirectory {
     };
   }
 
-  plan(file) {
+  plan(file, { websiteWhatsApp = false } = {}) {
     if (
       file?.format !== contactHandoffFormat ||
       !Array.isArray(file.results) ||
       !file.results.length ||
-      file.results.length > 500
+      file.results.length > (websiteWhatsApp ? 600 : 500)
     )
       throw fail(400, '返回文件版本不匹配，或 results 未包含 1 至 500 条记录');
     const states = new Map();
@@ -574,6 +644,42 @@ export class ContactDirectory {
         preview.push({ ...common, status: 'invalid', reason: '状态、渠道字段或渠道数量无效' });
         continue;
       }
+      if (websiteWhatsApp && raw.kind === 'company') {
+        for (const input of raw.channels) {
+          const channel = directoryChannel('whatsapp', input.value, lead.market);
+          const url = sourceLink(input.source_url);
+          const quote = text(input.quote, 700);
+          const item = {
+            ...common,
+            name: '公司 WhatsApp',
+            type: 'whatsapp',
+            value: channel?.value,
+            channel_source_url: url,
+            channel_quote: quote,
+          };
+          preview.push(item);
+          if (!channel || !officialSource(url, lead) || !quote.includes(channel.value)) {
+            Object.assign(item, {
+              status: 'insufficient_evidence',
+              reason: '缺少公司官网归属依据',
+            });
+          } else if (
+            state.owners.some((person) => person.channels.some(({ key }) => key === channel.key))
+          ) {
+            Object.assign(item, { status: 'conflict', reason: '此号码已归属于具名联系人' });
+          } else if (state.company_whatsapp?.some(({ value }) => value === channel.value)) {
+            item.status = 'duplicate';
+          } else {
+            state.company_whatsapp = [
+              ...(state.company_whatsapp || []),
+              { value: channel.value, source_url: url, quote },
+            ];
+            target.dirty = true;
+            item.status = 'new_channel';
+          }
+        }
+        continue;
+      }
       let owner;
       try {
         owner = sanitizeOwner(raw, 'ai');
@@ -594,9 +700,16 @@ export class ContactDirectory {
         };
         preview.push(item);
         try {
-          channel = sanitizeChannel(rawChannel, lead, 'ai');
+          channel = sanitizeChannel(rawChannel, lead, websiteWhatsApp ? 'hunter' : 'ai');
         } catch (error) {
           Object.assign(item, { status: 'invalid', reason: error.message });
+          continue;
+        }
+        if (
+          channel.type === 'whatsapp' &&
+          state.company_whatsapp?.some(({ value }) => value === channel.value)
+        ) {
+          Object.assign(item, { status: 'conflict', reason: '此号码已登记为公司的公开渠道' });
           continue;
         }
         const check = target.checked.get(hash(channel.key));
@@ -666,11 +779,11 @@ export class ContactDirectory {
     };
   }
 
-  preview(file) {
-    return this.plan(file).result;
+  preview(file, options) {
+    return this.plan(file, options).result;
   }
 
-  confirm(file, token) {
+  confirm(file, token, options) {
     if (!/^[a-f\d]{64}$/.test(token || '')) throw fail(400, '请先预览整批变更');
     return this.transaction(() => {
       const previous = this.db
@@ -681,7 +794,7 @@ export class ContactDirectory {
         if (stored.file_hash === hash(file)) return stored.result;
         throw fail(409, '文件与预览不一致，请重新预览');
       }
-      const { states, result } = this.plan(file);
+      const { states, result } = this.plan(file, options);
       if (result.token !== token) throw fail(409, '客户库或文件已变更，请重新预览');
       for (const target of states.values())
         if (target?.dirty) this.write(target.lead, target.state);
@@ -737,6 +850,7 @@ export class ContactDirectory {
       if (state.former_website !== undefined) {
         state.archived_owners = [...(state.archived_owners || []), ...state.owners];
         state.owners = [];
+        delete state.company_whatsapp;
         state.website = websiteHost(lead.website);
         delete state.former_website;
       }

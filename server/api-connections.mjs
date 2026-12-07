@@ -1,6 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  activeContactProvider,
+  contactProviders,
+  contactProviderSetting,
+  defaultContactProvider,
+} from './contact-providers.mjs';
+import {
+  contactConnectionStatus,
+  contactConnectionView,
+  contactRegistryKey,
+  updateContactConnections,
+} from './contact-connections.mjs';
 import { documentModelConfig } from './product-documents.mjs';
 import {
   acquisitionConfig,
@@ -11,7 +23,14 @@ import {
   webSearchProviders,
 } from './acquisition-config.mjs';
 
+export const contactConnectionFields = new Set([
+  contactProviderSetting,
+  ...Object.values(contactProviders).flatMap(({ fields }) => fields.map(([key]) => key)),
+]);
+
 const fields = [
+  [contactProviderSetting, '服务商', false],
+  ...Object.values(contactProviders).flatMap(({ fields }) => fields),
   ['WEB_SEARCH_PROVIDER', '网页检索提供方', false, webSearchProviders],
   ['WEB_SEARCH_BASE_URL', '网页检索 API 基础地址', false],
   ['WEB_SEARCH_API_KEY', '网页检索 API Key', true],
@@ -87,6 +106,7 @@ export class ApiConnections {
     this.saved = {};
     this.mailTracking = null;
     this.mailTrackingRecipients = null;
+    this.customsConnection = null;
     if (path) {
       try {
         const stored = JSON.parse(readFileSync(path, 'utf8'));
@@ -94,8 +114,12 @@ export class ApiConnections {
           this.mailTracking = stored.mailTracking;
         if (Array.isArray(stored.mailTrackingRecipients?.addresses))
           this.mailTrackingRecipients = stored.mailTrackingRecipients;
+        if (typeof stored.customsConnection?.apiKey === 'string')
+          this.customsConnection = stored.customsConnection;
         for (const [key] of fields)
           if (typeof stored[key] === 'string') this.saved[key] = stored[key];
+        if (typeof stored[contactRegistryKey] === 'string')
+          this.saved[contactRegistryKey] = stored[contactRegistryKey];
         if (typeof stored.WEB_SEARCH_CONNECTIONS === 'string')
           this.saved.WEB_SEARCH_CONNECTIONS = stored.WEB_SEARCH_CONNECTIONS;
       } catch (error) {
@@ -118,12 +142,23 @@ export class ApiConnections {
       RESEARCH_MODEL_REASONING_EFFORT: research.model.reasoningEffort,
     };
     const defaults = {
+      [contactProviderSetting]: defaultContactProvider,
       WEB_SEARCH_PROVIDER: 'tavily',
       RESEARCH_MODEL_PROVIDER: 'deepseek',
       DEEPSEEK_MODEL: 'deepseek-flash',
     };
     return {
       provider: 'native',
+      contactLookup: {
+        ...contactConnectionStatus(env),
+        providers: Object.entries(contactProviders)
+          .filter(([, { fields }]) => fields.length)
+          .map(([value, { label, fields }]) => ({
+            value,
+            label,
+            fields: fields.map(([key]) => key),
+          })),
+      },
       webSearchProvider: config.webSearchProvider,
       researchModelProvider: config.researchModelProvider,
       webSearchConnectionLimit: maxWebSearchConnections,
@@ -164,6 +199,11 @@ export class ApiConnections {
     const cleared = body.clear ?? [];
     if (!Array.isArray(cleared) || cleared.some((key) => !known.has(key)))
       throw fail('包含不支持的配置项');
+    if (
+      this.saved[contactRegistryKey] &&
+      [...Object.keys(body.values), ...cleared].some((key) => contactConnectionFields.has(key))
+    )
+      throw fail('请在联系人查询连接列表中管理服务商');
     const next = { ...this.saved };
     const current = this.environment();
     for (const [key, value] of Object.entries(body.values)) {
@@ -195,6 +235,11 @@ export class ApiConnections {
     }
     const merged = { ...this.base, ...next };
     if (
+      Object.hasOwn(body.values, contactProviderSetting) &&
+      !contactProviders[activeContactProvider(merged)]?.fields?.length
+    )
+      throw fail('此联系人查询服务商暂不可用');
+    if (
       merged.RESEARCH_MODEL_MODEL &&
       !/^[^\s\u0000-\u001f\u007f]{1,200}$/u.test(merged.RESEARCH_MODEL_MODEL)
     )
@@ -210,6 +255,18 @@ export class ApiConnections {
     return this.view();
   }
 
+  contactConnections(command) {
+    if (command !== undefined) {
+      const next = {
+        ...this.saved,
+        [contactRegistryKey]: updateContactConnections(this.environment(), command),
+      };
+      this.persist(next, this.mailTracking);
+      this.saved = next;
+    }
+    return contactConnectionView(this.environment(), maskConnectionSecret);
+  }
+
   saveMailTracking(settings) {
     this.persist(this.saved, settings);
     this.mailTracking = settings;
@@ -220,13 +277,24 @@ export class ApiConnections {
     this.mailTrackingRecipients = recipients;
   }
 
-  persist(values, mailTracking, mailTrackingRecipients = this.mailTrackingRecipients) {
+  saveCustomsConnection(connection) {
+    this.persist(this.saved, this.mailTracking, this.mailTrackingRecipients, connection);
+    this.customsConnection = connection;
+  }
+
+  persist(
+    values,
+    mailTracking,
+    mailTrackingRecipients = this.mailTrackingRecipients,
+    customsConnection = this.customsConnection,
+  ) {
     if (!this.path) return;
     mkdirSync(dirname(this.path), { recursive: true });
     const temporary = this.path + '.tmp';
     const stored = { ...values };
     if (mailTracking) stored.mailTracking = mailTracking;
     if (mailTrackingRecipients) stored.mailTrackingRecipients = mailTrackingRecipients;
+    if (customsConnection) stored.customsConnection = customsConnection;
     writeFileSync(temporary, JSON.stringify(stored, null, 2), { mode: 0o600 });
     renameSync(temporary, this.path);
   }

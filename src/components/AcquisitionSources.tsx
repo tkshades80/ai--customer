@@ -19,12 +19,14 @@ export function AcquisitionSources({
   connectionStatus = '服务未接入',
   customsPreview,
   canImport = false,
+  liveCustoms = false,
   pending,
 }: PickerProps & {
   connected?: boolean;
   connectionStatus?: string;
   customsPreview?: ReactNode;
   canImport?: boolean;
+  liveCustoms?: boolean;
 }) {
   const q = config.query;
   const patch = (p: Partial<Config['query']>) => update({ ...config, query: { ...q, ...p } });
@@ -39,7 +41,9 @@ export function AcquisitionSources({
           <p>
             {canImport
               ? '可多选，结果合并至同一份客户名单'
-              : '官网获客可直接运行。其他来源可查看查询条件或预览文件。'}
+              : liveCustoms
+                ? '官网用于自动获客，海关记录可单独查询，名录可预览文件。'
+                : '官网获客可直接运行。其他来源可查看查询条件或预览文件。'}
           </p>
         </div>
       </header>
@@ -77,7 +81,11 @@ export function AcquisitionSources({
           <div className="customs-status">
             <span>{connectionStatus}</span>
             <Link className="btn secondary" to="/settings?tab=customs" state={settingsState}>
-              {connected ? '管理海关连接' : canImport ? '配置海关连接' : '查看海关连接'}
+              {connected
+                ? '管理海关连接'
+                : canImport || liveCustoms
+                  ? '配置海关连接'
+                  : '查看海关连接'}
             </Link>
           </div>
           <div className="src-segments">
@@ -97,7 +105,11 @@ export function AcquisitionSources({
           <div className="src-fields">
             <label>
               {q.mode === 'product' ? '货品关键词' : '出口商名称'}
-              <input value={q.term} onChange={(e) => patch({ term: e.target.value })} />
+              <input
+                maxLength={160}
+                value={q.term}
+                onChange={(e) => patch({ term: e.target.value })}
+              />
             </label>
             <label>
               起始日期
@@ -112,7 +124,7 @@ export function AcquisitionSources({
               <input type="date" value={q.end} onChange={(e) => patch({ end: e.target.value })} />
             </label>
           </div>
-          {customsPreview ?? <p>海关服务尚未接入，暂不可查询提单。</p>}
+          {customsPreview ?? (!liveCustoms && <p>海关服务尚未接入，暂不可查询提单。</p>)}
         </section>
       )}
       {(['fair', 'directory'] as const)

@@ -2,7 +2,7 @@ import { readPublicHtml, websiteRedirectUrl, websiteUrl } from './branding.mjs';
 import { websiteEmailChecks } from './website-email-links.mjs';
 import { extractContacts } from './contact-extractor.mjs';
 import { assignContactResponsibilities } from './contact-responsibilities.mjs';
-import { planWebsiteContactPages } from './website-metadata.mjs';
+import { extractWebsiteMetadata, planWebsiteContactPages } from './website-metadata.mjs';
 import { directoryChannel, officialSource } from './contact-directory.mjs';
 
 const pageLimit = 5;
@@ -71,7 +71,12 @@ async function readSameWebsite(value, lead, readPage, signal) {
   return null;
 }
 
-export async function reviewWebsiteContacts(lead, archived = {}, readPage = readPublicHtml) {
+export async function reviewWebsiteContacts(
+  lead,
+  archived = {},
+  readPage = readPublicHtml,
+  hunterNames,
+) {
   const snapshots = (archived?.snapshots || []).filter(
     (page) => page.content && officialSource(page.url, lead),
   );
@@ -156,7 +161,52 @@ export async function reviewWebsiteContacts(lead, archived = {}, readPage = read
   const emailChecks = new Map(
     websiteEmailChecks([...pages.values()], lead.name).map((check) => [check.value, check]),
   );
+  const whatsapp = new Map();
+  if (hunterNames) {
+    for (const page of pages.values()) {
+      for (const link of extractWebsiteMetadata({ content: page.content, sourceUrl: page.url })
+        .social) {
+        if (link.platform !== 'WhatsApp') continue;
+        const channel = directoryChannel('whatsapp', link.url, lead.market);
+        if (!channel) continue;
+        const label = link.quote
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const normalized = label.toLowerCase();
+        const named = hunterNames.filter((name) =>
+          (' ' + normalized.replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ').includes(
+            ' ' +
+              name
+                .toLowerCase()
+                .replace(/[^\p{L}\p{N}]+/gu, ' ')
+                .trim() +
+              ' ',
+          ),
+        );
+        const owner = named.length === 1 && /\bwhatsapp\b/i.test(label) ? named[0] : '';
+        const general = link.method === 'footer_link' && !named.length;
+        const entry = {
+          value: channel.value,
+          url: link.url,
+          source_url: link.source_url,
+          owner,
+          company: general,
+          quote: [label, channel.value].filter(Boolean).join(' / '),
+        };
+        const previous = whatsapp.get(channel.key);
+        if (!previous) whatsapp.set(channel.key, entry);
+        else if (previous.owner !== owner || previous.company !== general)
+          whatsapp.set(channel.key, {
+            ...previous,
+            owner: '',
+            company: previous.company && general,
+          });
+      }
+    }
+  }
   return {
+    ...(hunterNames ? { whatsapp: [...whatsapp.values()].slice(0, 10) } : {}),
     emailLinksChecked: true,
     reviewed_at: new Date().toISOString(),
     pages: [...pages.values()].map(({ url, live }) => ({ url, live })),

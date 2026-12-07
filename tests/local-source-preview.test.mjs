@@ -63,9 +63,15 @@ for (const width of [1280, 373])
       const url = process.env.SOURCE_PREVIEW_URL;
       await page.goto(url + '/automation');
       const checkbox = (s) => page.getByRole('checkbox', { name: s, exact: true });
+      const selectUs = async () => {
+        await page.getByText('选择国家或地区', { exact: false }).click();
+        await page.getByLabel('搜索国家或地区').fill('United States');
+        await checkbox('美国.United States').check();
+      };
       assert.ok(await checkbox('官网').isChecked());
       assert.equal(await page.getByRole('link', { name: '配置海关连接' }).count(), 0);
       await checkbox('海关记录').check();
+      await selectUs();
       await page.getByRole('button', { name: '按出口商查' }).click();
       await page.getByLabel('出口商名称').fill('Lumen');
       await page.getByRole('button', { name: '10 家', exact: true }).click();
@@ -196,6 +202,7 @@ for (const width of [1280, 373])
         true,
       );
       await page.goto(url + '/automation');
+      await selectUs();
       await checkbox('官网').uncheck();
       await checkbox('展会名录').check();
       const book = XLSX.utils.book_new();

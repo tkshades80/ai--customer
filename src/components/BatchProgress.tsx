@@ -19,6 +19,14 @@ const states = {
   completed: '目标已完成',
   partial: '部分完成',
 };
+const contactLookupResults = {
+  queued: '等待补查',
+  skipped: '已跳过',
+  failed: '补查失败',
+  found: '找到候选联系人',
+  no_result: '查无目标联系人',
+};
+
 const resultNames: Record<string, string> = {
   inserted: '已新增',
   duplicate: '重复或既有',
@@ -686,6 +694,20 @@ function DetailRows({
                 {row.reason}
               </p>
             )}
+            {row.contactLookup && (
+              <p className="batch-company-reason">
+                联系人补查 · {contactLookupResults[row.contactLookup.status]}
+                {row.contactLookup.provider && ' · 服务商 ' + row.contactLookup.provider}
+                {row.contactLookup.message && ' · ' + row.contactLookup.message}{' '}
+                {row.contactLookup.jobId && row.contactLookup.status !== 'queued' && (
+                  <Link
+                    to={'/leads?contactLookupJob=' + encodeURIComponent(row.contactLookup.jobId)}
+                  >
+                    查看补查结果
+                  </Link>
+                )}
+              </p>
+            )}
             <div className="batch-company-evidence">
               {row.social_post && safeUrl(row.social_post.url) && (
                 <small>
@@ -918,6 +940,12 @@ export function BatchProgress(props: BatchProgressProps) {
     };
   }, [job.id, job.updatedAt, job.summary, revision]);
   const value = job.summary ? (detail?.id === job.id ? detail : null) : job;
+  const hunterPending = value?.rows.some((row) => row.contactLookup?.status === 'queued');
+  useEffect(() => {
+    if (!job.summary || !hunterPending) return;
+    const timer = setTimeout(() => setRevision((n) => n + 1), 2500);
+    return () => clearTimeout(timer);
+  }, [job.id, job.summary, hunterPending, revision]);
   return (
     <>
       {error && job.summary && (

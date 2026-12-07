@@ -5,6 +5,8 @@ src/demo export-ignore
 tests/fixtures/acquisition-sources export-ignore
 tests/local-source-preview.test.mjs export-ignore
 tests/cloud-source-preview.test.mjs export-ignore
+tests/customs-gateway-browser.test.mjs export-ignore
+tests/customs-gateway.test.mjs export-ignore
 # WhatsApp 本机验收替身和测试凭据不随应用发布。
 tests/helpers/whatsapp-fixture.mjs export-ignore
 tests/whatsapp-*.test.mjs export-ignore
@@ -46,3 +48,8 @@ tests/fixtures/document-review-recognition.mjs export-ignore
 tests/fixtures/legacy-supplier-quote.xls export-ignore
 tests/fixtures/*.pdf binary
 vendor/docling/** -text
+# Hunter 的模拟服务、数据、密钥及验收工具仅用于本地。
+scripts/acceptance-hunter.mjs export-ignore
+scripts/verify-hunter-browser.mjs export-ignore
+tests/hunter-research.test.mjs export-ignore
+docs/hunter-local-acceptance.md export-ignore

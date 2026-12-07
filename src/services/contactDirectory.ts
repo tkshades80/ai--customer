@@ -28,6 +28,7 @@ export type ContactOwner = {
 export type Directory = {
   revision: number;
   owners: ContactOwner[];
+  company_whatsapp?: { value: string; source_url: string; quote: string }[];
   former_website?: string;
   review: {
     reviewed_at: string;
@@ -99,4 +100,103 @@ export const contactDirectory = {
   confirm: (file: unknown, token: string) =>
     request<ContactPreview>('contact-directory/confirm', 'POST', { file, token }),
   pending: (offset = 0) => request<PendingBatch[]>('contact-directory/pending?offset=' + offset),
+};
+
+export type ContactLookupJob = {
+  providerName: string;
+  connectionName?: string;
+  id: string;
+  created_at: string;
+  items: {
+    id: string;
+    name: string;
+    status: 'queued' | 'found' | 'no_result' | 'skipped' | 'failed';
+    message?: string;
+    people?: {
+      name: string;
+      title: string;
+      email: string;
+      purchasing: boolean;
+      verification: string;
+      inferred: boolean;
+      phone?: string;
+      linkedin?: string;
+      sources: string[];
+    }[];
+    whatsapp?: { url: string; source_url: string; owner: string; company: boolean }[];
+  }[];
+  confirmed?: ContactPreview;
+};
+export type ContactLookupHistory = {
+  configured: boolean;
+  jobs: {
+    id: string;
+    created_at: string;
+    companies: string[];
+    provider: string;
+    connectionName?: string;
+    total: number;
+    completed: number;
+    confirmed: boolean;
+  }[];
+};
+export type ContactConnectionSettings = {
+  activeId: string | null;
+  providers: { value: string; label: string }[];
+  connections: {
+    id: string;
+    name: string;
+    provider: string;
+    baseUrl?: string;
+    maskedKey: string;
+    disabled: boolean;
+  }[];
+};
+
+type ContactConnectionCommand =
+  | { action: 'add'; provider: string; name: string; apiKey: string; baseUrl: string }
+  | { action: 'activate' | 'disable'; id: string };
+
+async function contactConnectionRequest(command?: ContactConnectionCommand) {
+  const response = await fetch(
+    '/api/v1/connections/contact-lookup',
+    command && {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(command),
+    },
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '联系人查询连接操作失败');
+  return data as ContactConnectionSettings;
+}
+
+export const contactLookup = {
+  connections: () => contactConnectionRequest(),
+  saveConnection: (command: ContactConnectionCommand) => contactConnectionRequest(command),
+  async check(id: string) {
+    const query = new URLSearchParams({ id });
+    const response = await fetch('/api/v1/connections/contact-lookup/check?' + query, {
+      method: 'POST',
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '联系人服务连接测试失败');
+    return data as {
+      provider: string;
+      plan: string;
+      credits: number | null;
+      searches: number | null;
+    };
+  },
+  history: (id?: string) =>
+    request<ContactLookupHistory>(
+      'contact-lookup' + (id ? '?customer=' + encodeURIComponent(id) : ''),
+    ),
+  submit: (ids: string[], scope?: string) =>
+    request<ContactLookupJob>('contact-lookup', 'POST', { ids, scope }),
+  detail: (id: string) => request<ContactLookupJob>('contact-lookup/' + id),
+  retry: (id: string) => request<ContactLookupJob>('contact-lookup/' + id + '/retry', 'POST'),
+  preview: (id: string) => request<ContactPreview>('contact-lookup/' + id + '/preview'),
+  confirm: (id: string, token: string) =>
+    request<ContactPreview>('contact-lookup/' + id + '/confirm', 'POST', { token }),
 };

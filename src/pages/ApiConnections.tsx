@@ -1,6 +1,6 @@
 import { MailTrackingSettings } from '../components/MailTrackingSettings';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { CustomsConnectionPage } from '../components/CustomsConnectionPage';
+import { LiveCustomsConnectionPage } from '../components/CustomsConnectionPage';
 import { SectionWorkspace } from '../components/SectionWorkspace';
 import { lazy, useEffect, useRef, useState } from 'react';
 import {
@@ -17,10 +17,12 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  UsersRound,
 } from 'lucide-react';
 import { PageHeading } from '../components/PageHeading';
 import { Badge } from '../components/ui';
 import { useWorkspace } from '../app/WorkspaceProvider';
+import { ContactConnectionSettingsPanel } from '../components/ContactConnectionSettingsPanel';
 import { connectionsApi } from '../services/acquisition';
 import { leadLibrary } from '../services/leadLibrary';
 import type { ConnectionSettings, WebSearchConnectionInput } from '../domain/types';
@@ -38,6 +40,7 @@ const DemoCustomsPage =
     : null;
 const connectionViews = [
   { id: 'search', label: '搜索 API', icon: Globe2 },
+  { id: 'contact-lookup', label: '联系人查询', icon: UsersRound },
   { id: 'customs', label: '海关数据', icon: Ship },
   { id: 'feishu', label: '飞书同步', icon: Database },
   { id: 'models', label: '大语言模型 API', icon: Sparkles },
@@ -102,7 +105,9 @@ export function ApiConnections() {
   const searchRowSequence = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
   const fields = settings ? connectionFormFields(settings, form) : [];
+
   const searchRows: SearchConnectionDraft[] =
     searchDraft ??
     settings?.webSearchConnections.map(({ id, provider, baseUrl }) => ({
@@ -141,7 +146,7 @@ export function ApiConnections() {
       setBusy(false);
     }
   }
-  const showConnectionForm = !['customs', 'mail-return'].includes(view.id);
+  const showConnectionForm = !['customs', 'mail-return', 'contact-lookup'].includes(view.id);
   useEffect(() => {
     if (!settings && showConnectionForm) void load();
   }, [showConnectionForm]);
@@ -529,8 +534,10 @@ export function ApiConnections() {
           DemoCustomsPage ? (
             <DemoCustomsPage />
           ) : (
-            <CustomsConnectionPage />
+            <LiveCustomsConnectionPage />
           )
+        ) : view.id === 'contact-lookup' ? (
+          <ContactConnectionSettingsPanel />
         ) : view.id === 'mail-return' ? (
           <MailTrackingSettings />
         ) : (
