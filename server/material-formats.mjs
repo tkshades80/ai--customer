@@ -1,6 +1,5 @@
 import { splitMaterialText } from './material-chunks.mjs';
 import {
-  checkMaterialSize,
   decodeMaterialText,
   pagedMaterialTypes,
   videoTypes,
@@ -33,7 +32,6 @@ export function validateFile(name, type, bytes) {
   if (/\.doc$/iu.test(name)) throw fail('请在 Word 中另存为 .docx，再上传原件');
   if (!type || type !== materialType(name))
     throw fail('仅支持 PDF、DOCX、PPTX、Excel、Markdown、TXT、图片和视频');
-  checkMaterialSize(name, bytes.length);
   const head = bytes.subarray(0, 16).toString('latin1');
   let valid = false;
   if (type === types.txt)

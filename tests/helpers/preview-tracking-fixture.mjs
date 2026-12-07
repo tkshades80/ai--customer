@@ -9,6 +9,7 @@ import { quoteInvoicePreviewSamples } from './trade-layout-fixture.mjs';
 
 export const mailboxPath = '/acceptance/mailbox';
 export const recipients = ['verification-north@example.test', 'verification-south@example.test'];
+export const connectedRecipient = 'SL01@connected.example';
 export const verificationTarget = 'https://verification-target.example/collection/roller-track';
 const callbackOrigins = [trackingEnv.EMAIL_TRACKING_BASE_URL, 'https://previous-return.example'];
 
@@ -107,7 +108,6 @@ function createControlledMailbox({ rejectFirst = false } = {}) {
   return {
     deliveries,
     async send(_id, payload, { beforeSend } = {}) {
-      assert.ok(recipients.includes(payload.to), '隔离预览只使用受控收件地址');
       beforeSend?.();
       if (rejectFirst) {
         rejectFirst = false;
@@ -199,6 +199,7 @@ export async function startPreviewTrackingDemo({
   port,
   tracking = true,
   rejectFirst = false,
+  connectionsPath,
 } = {}) {
   const samples = await quoteInvoicePreviewSamples();
   const inbox = createControlledMailbox({ rejectFirst });
@@ -208,9 +209,11 @@ export async function startPreviewTrackingDemo({
     env: {
       MAIL_TRACKING_ADMIN_USERS: 'admin',
       EMAIL_TRACKING_PUBLIC_ORIGINS: callbackOrigins.join(','),
-      EMAIL_TRACKING_TEST_RECIPIENTS: recipients.join(','),
+      EMAIL_TRACKING_TEST_RECIPIENTS: [...recipients, connectedRecipient].join(','),
       EMAIL_TRACKING_TEST_TARGET: verificationTarget,
+      ...(connectionsPath && { CONNECTIONS_PATH: connectionsPath }),
     },
+    additionalMailboxes: [{ id: 'preview-connected', email: connectedRecipient, paused: true }],
     send: inbox.send,
     handlePreviewRequest: inbox.handlePreviewRequest,
     seed: (fixture) => seedTradePreview(fixture, samples),

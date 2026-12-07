@@ -29,6 +29,10 @@ function normalizeWebResults(data, label) {
   };
 }
 
+export function webQuotaExhausted(provider, status) {
+  return status === 402 || (provider === 'tavily' && [432, 433].includes(status));
+}
+
 function requestLane() {
   let active = 0;
   let cooldownUntil = 0;
@@ -117,15 +121,15 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
         ),
       !!requestId,
     );
-  const deepseekCall = (path, body, requestId) => {
-    requireConfigured(config.web, '网页检索');
+  const deepseekCall = (web, lane, path, body, requestId) => {
+    requireConfigured(web, '网页检索');
     return call(
-      webLane,
-      config.web.baseUrl.replace(/\/v1$/, '') + '/v1/tools/' + path,
+      lane,
+      web.baseUrl.replace(/\/v1$/, '') + '/v1/tools/' + path,
       {
         method: 'POST',
         headers: {
-          Authorization: 'Bearer ' + config.web.apiKey,
+          Authorization: 'Bearer ' + web.apiKey,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
@@ -135,23 +139,21 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
       requestId,
     );
   };
-  const webCall = async (path, body, requestId) => {
-    requireConfigured(config.web, '网页检索');
-    const label = config.web.provider === 'tavily' ? 'Tavily' : '网页检索';
+  const webCall = async (web, lane, path, body, requestId) => {
+    requireConfigured(web, '网页检索');
+    const label = web.provider === 'tavily' ? 'Tavily' : '网页检索';
     const data = await call(
-      webLane,
-      config.web.baseUrl + '/' + path,
+      lane,
+      web.baseUrl + '/' + path,
       {
         method: 'POST',
         headers: {
-          Authorization: 'Bearer ' + config.web.apiKey,
+          Authorization: 'Bearer ' + web.apiKey,
           'Content-Type': 'application/json',
         },
         // Ask the official provider for per-request billing telemetry. Keep
         // generic HTTP gateways' contract unchanged and never raise depth.
-        body: JSON.stringify(
-          config.web.provider === 'tavily' ? { ...body, include_usage: true } : body,
-        ),
+        body: JSON.stringify(web.provider === 'tavily' ? { ...body, include_usage: true } : body),
       },
       path === 'extract' ? 60000 : 30000,
       label,
@@ -159,8 +161,64 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
     );
     if (!Array.isArray(data?.results)) throw fail(label + ' 未返回有效结果');
     // Keep existing Tavily result/usage semantics for backward compatibility.
-    return config.web.provider === 'tavily' ? data : normalizeWebResults(data, label);
+    return web.provider === 'tavily' ? data : normalizeWebResults(data, label);
   };
+  const webService = (web, lane) => ({
+    provider: web.provider,
+    ...(web.id && web.id !== 'legacy' ? { connectionId: web.id } : {}),
+    search: async (body, { requestId } = {}) => {
+      if (web.provider !== 'deepseek') return webCall(web, lane, 'search', body, requestId);
+      let query = body.query.slice(0, 128);
+      // shortcut: only exclusions fitting 128 characters reach DeepSeek, upgrade if repeats starve discovery.
+      for (const domain of [...(body.exclude_domains || [])].reverse()) {
+        const exclusion = ' -site:' + domain;
+        if (query.length + exclusion.length <= 128) query += exclusion;
+      }
+      const data = await deepseekCall(
+        web,
+        lane,
+        'search',
+        {
+          query,
+          count: body.max_results,
+          need_content: false,
+        },
+        requestId,
+      );
+      return normalizeWebResults(
+        {
+          results: Array.isArray(data.results)
+            ? data.results.map((row) => ({
+                url: row?.url,
+                title: row?.title,
+                content: row?.summary || row?.snippet,
+              }))
+            : data.results,
+        },
+        'DeepSeek',
+      );
+    },
+    extract: async (body, { requestId } = {}) => {
+      if (web.provider !== 'deepseek') return webCall(web, lane, 'extract', body, requestId);
+      if (requestId) {
+        const [url] = body.urls;
+        const page = await deepseekCall(web, lane, 'fetch', { url }, requestId);
+        return { results: [{ url, raw_content: page.content || '' }], usage: page.usage };
+      }
+      const pages = await Promise.allSettled(
+        body.urls.map(async (url) => {
+          const page = await deepseekCall(web, lane, 'fetch', { url });
+          return { url, raw_content: page.content || '' };
+        }),
+      );
+      return {
+        results: pages.filter((page) => page.status === 'fulfilled').map((page) => page.value),
+      };
+    },
+  });
+  const webConnections = config.webConnections.map((web, index) =>
+    webService(web, index === 0 ? webLane : requestLane()),
+  );
   return {
     anySearch: {
       provider: 'anysearch',
@@ -196,56 +254,8 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
         );
       },
     },
-    web: {
-      provider: config.web.provider,
-      search: async (body, { requestId } = {}) => {
-        if (config.web.provider !== 'deepseek') return webCall('search', body, requestId);
-        let query = body.query.slice(0, 128);
-        // shortcut: only exclusions fitting 128 characters reach DeepSeek, upgrade if repeats starve discovery.
-        for (const domain of [...(body.exclude_domains || [])].reverse()) {
-          const exclusion = ' -site:' + domain;
-          if (query.length + exclusion.length <= 128) query += exclusion;
-        }
-        const data = await deepseekCall(
-          'search',
-          {
-            query,
-            count: body.max_results,
-            need_content: false,
-          },
-          requestId,
-        );
-        return normalizeWebResults(
-          {
-            results: Array.isArray(data.results)
-              ? data.results.map((row) => ({
-                  url: row?.url,
-                  title: row?.title,
-                  content: row?.summary || row?.snippet,
-                }))
-              : data.results,
-          },
-          'DeepSeek',
-        );
-      },
-      extract: async (body, { requestId } = {}) => {
-        if (config.web.provider !== 'deepseek') return webCall('extract', body, requestId);
-        if (requestId) {
-          const [url] = body.urls;
-          const page = await deepseekCall('fetch', { url }, requestId);
-          return { results: [{ url, raw_content: page.content || '' }], usage: page.usage };
-        }
-        const pages = await Promise.allSettled(
-          body.urls.map(async (url) => {
-            const page = await deepseekCall('fetch', { url });
-            return { url, raw_content: page.content || '' };
-          }),
-        );
-        return {
-          results: pages.filter((page) => page.status === 'fulfilled').map((page) => page.value),
-        };
-      },
-    },
+    web: webConnections[0] || webService(config.web, webLane),
+    webConnections,
     model: {
       provider: config.model.provider,
       // Non-secret semantics only. Keep parameters aligned with research() and

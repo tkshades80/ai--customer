@@ -440,6 +440,9 @@
   margin-top: 10px;
   color: var(--blue);
 }
+.kb-side-section .kb-danger {
+  color: #b64738;
+}
 .kb-side-section .kb-side-action:hover {
   color: var(--blue);
   background: #f5f8ff;
@@ -664,16 +667,11 @@
   margin: 12px;
   min-width: 0;
 }
-.kb-original iframe,
 .kb-original video,
 .kb-original img {
   width: 100%;
   border: 0;
   border-radius: 6px;
-}
-.kb-original iframe {
-  height: clamp(380px, 67vh, 900px);
-  background: #f4f6fa;
 }
 .kb-original img {
   object-fit: contain;
@@ -861,9 +859,6 @@
   .kb-show-source .kb-aside.kb-aside-open {
     grid-row: auto;
   }
-  .kb-show-source .kb-original iframe {
-    height: 65vh;
-  }
   .kb-surface {
     min-height: 65vh;
   }
@@ -947,29 +942,64 @@
   gap: 4px;
 }
 .workbook-grid {
-  border: 1px solid #dfe5ee;
-  border-radius: 7px;
-  max-height: 400px;
-  overflow: auto;
-}
-.workbook-grid details {
-  border-bottom: 1px solid #e6e9ef;
-  padding: 7px 10px;
-}
-.workbook-grid summary {
-  cursor: pointer;
-  font-size: 13px;
-}
-.workbook-grid details > div {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 6px;
+  gap: 8px;
+}
+.kb-workbook-row {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  min-width: 0;
+}
+.kb-workbook-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.kb-workbook-price dd {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.kb-workbook-record {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   margin: 8px 0;
 }
-.workbook-grid details label {
-  display: grid;
-  gap: 3px;
-  font-size: 12px;
+.kb-workbook-record > dl {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.kb-workbook-record input {
+  max-width: 100%;
+}
+.kb-workbook-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kb-workbook-shared {
+  margin: 0;
+  font-size: 11px;
+}
+.kb-workbook-images img {
+  display: block;
+  width: 112px;
+  height: 96px;
+  object-fit: contain;
+  background: var(--soft);
+  border-radius: 6px;
+}
+.kb-pdf-page {
+  max-height: 75dvh;
+  object-fit: contain;
+}
+.kb-pdf-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (max-width: 980px) {

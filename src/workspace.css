@@ -768,3 +768,26 @@ summary:focus-visible {
   cursor: wait;
   opacity: 0.6;
 }
+
+.connection-group .search-connection-row + .search-connection-row {
+  margin-top: 12px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 15px;
+}
+.search-connection-row legend {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 8px 0 0;
+}
+.search-connection-row:first-of-type legend {
+  margin-bottom: 10px;
+}
+.search-connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.search-connection-row + .btn {
+  margin-top: 12px;
+}

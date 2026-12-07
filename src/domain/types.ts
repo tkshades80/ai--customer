@@ -1,4 +1,7 @@
+export type HunterGrade = 'A' | 'B' | 'C';
+
 export interface WorkflowInput {
+  hunter_grades?: HunterGrade[];
   auto_first_touch?: boolean;
   auto_follow_up?: boolean;
   query_mode?: 'auto';
@@ -103,6 +106,7 @@ export interface DiscoveryQuery {
   family?: string;
 }
 export interface IntegrationStatus {
+  contactLookupConfigured?: boolean;
   configured: boolean;
   provider?: 'native';
   nativeReady?: boolean;
@@ -240,6 +244,12 @@ export interface AcquisitionJob {
     collection_attempts?: WebsiteCollectionAttempt[];
     paid_requests?: AcquisitionPaidRequest[];
     web_usage?: { web_extract_calls: number; web_extract_credits?: number };
+    contactLookup?: {
+      provider?: string;
+      status: 'queued' | 'skipped' | 'failed' | 'found' | 'no_result';
+      message?: string;
+      jobId?: string;
+    };
     assessment?: { grade?: string | null; score: number; status: string } | null;
     handoff?: {
       ready: boolean;
@@ -291,9 +301,26 @@ export interface ResearchUsage {
   truncated_pages?: number;
 }
 
+export interface WebSearchConnectionInput {
+  id?: string;
+  provider: 'tavily' | 'deepseek' | 'http';
+  baseUrl: string;
+  apiKey?: string;
+}
+
 export interface ConnectionSettings {
+  contactLookup?: {
+    provider: string;
+    configured: boolean;
+    providers: { value: string; label: string; fields: string[] }[];
+  };
   provider: string;
   ready: boolean;
+  webSearchConnections: (Omit<WebSearchConnectionInput, 'apiKey'> & {
+    id: string;
+    maskedValue: string;
+  })[];
+  webSearchConnectionLimit: number;
   fields: {
     key: string;
     label: string;

@@ -15,7 +15,7 @@ import { createApp } from '../server/app.mjs';
 import { answerMailQuestion } from '../server/mail-knowledge.mjs';
 import { workbookType } from '../server/product-workbooks.mjs';
 import { normalizeAttachments } from '../server/mail-content.mjs';
-import { checkMaterialSize } from '../src/domain/material-upload.mjs';
+import * as XLSX from 'xlsx/xlsx.mjs';
 const honey = 'honeybadgerblinds.com',
   other = 'shuangshengshutter.com';
 const boxes = [
@@ -513,7 +513,7 @@ test('正式素材 API 读取和原件分段下载不依赖云端，跨站上传
   assert.deepEqual(outside, []);
 });
 
-test('素材新建与换版按实际字节接受 50 MiB，超限保留当前版本及原件', async (t) => {
+test('素材正常上传和换版接受超过原有 50 MiB 的文件，保留原件历史', async (t) => {
   const app = createApp({
     env: {},
     outreachServiceFactory: () => ({ mailboxes: { list: () => [] }, close() {} }),
@@ -528,7 +528,7 @@ test('素材新建与换版按实际字节接受 50 MiB，超限保留当前版�
       body,
       duplex: 'half',
     });
-  const bytes = Buffer.alloc(50 * 1024 ** 2, ' ');
+  const bytes = Buffer.alloc(50 * 1024 ** 2 + 1, ' ');
   const tail = '\nWidth 72 mm';
   bytes.write(tail, bytes.length - tail.length);
   const first = await post('?name=spec.txt', bytes);
@@ -542,18 +542,6 @@ test('素材新建与换版按实际字节接受 50 MiB，超限保留当前版�
   assert.notEqual(current.documentId, documentId);
   assert.equal(current.warning, '');
 
-  const over = Buffer.concat([bytes, Buffer.from('\n')]);
-  async function* chunks() {
-    for (let i = 0; i < over.length; i += 65536) yield over.subarray(i, i + 65536);
-  }
-  for (const [url, body] of [
-    ['?name=over.txt', over],
-    [versions + '2', chunks()],
-  ]) {
-    const refused = await post(url, body);
-    assert.equal(refused.status, 413);
-    assert.match((await refused.json()).error, /50 MiB/);
-  }
   const detail = await (await fetch(base + '/' + id)).json();
   assert.equal(detail.currentVersion, 2);
   assert.deepEqual(detail.history, [2, 1]);
@@ -571,6 +559,195 @@ test('素材新建与换版按实际字节接受 50 MiB，超限保留当前版�
     assert.equal(await raw.text(), expected);
   }
   assert.equal((await (await fetch(base)).json()).total, 1);
+});
+
+test('素材详情可改用报价清单重新解析，删除后原件、历史和附件引用均不可再读', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'materials-delete-'));
+  const path = join(dir, 'knowledge.sqlite');
+  const app = createApp({
+    env: { PRODUCT_KNOWLEDGE_DB_PATH: path },
+    outreachServiceFactory: () => ({ mailboxes: { list: () => [] }, close() {} }),
+  });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => app.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + app.address().port + '/api/v1/materials';
+  const upload = async (name, body, mode) => {
+    const response = await fetch(base + '?' + new URLSearchParams({ name, mode }), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'Idempotency-Key': randomUUID() },
+      body,
+    });
+    assert.equal(response.status, 201);
+    return response.json();
+  };
+  const send = (path, method, body) =>
+    fetch(base + path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const original = readFileSync(new URL('./fixtures/quote-table.xlsx', import.meta.url));
+  const first = await upload('catalog.xlsx', original, 'asset_only');
+  const other = await upload('other.txt', 'uncatalogued control', 'asset_only');
+  const pathFor = (record) => '/' + record.id + '/document/' + record.documentId;
+  const reparse = (record, mode, version) =>
+    fetch(
+      base +
+        '/' +
+        record.id +
+        '/extract/' +
+        record.documentId +
+        '?' +
+        new URLSearchParams({ reparse: '1', mode, version: String(version) }),
+      { method: 'POST' },
+    );
+  assert.equal((await reparse(other, 'quote_catalog', 1)).status, 400);
+  const changed = await reparse(first, 'quote_catalog', 1);
+  assert.equal(changed.status, 200);
+  const revised = { id: first.id, ...(await changed.json()) };
+  assert.equal(revised.version, 2);
+  assert.notEqual(revised.documentId, first.documentId);
+  const detail = await (await fetch(base + '/' + first.id)).json();
+  const sheet = detail.documents[0].extraction.sheets[0].name;
+  const row = (
+    await (await fetch(base + pathFor(revised) + '/rows?' + new URLSearchParams({ sheet }))).json()
+  ).rows[0];
+  assert.equal(row.cells[0].value, 'QF-019');
+  assert.equal(row.cells.find((c) => c.field === '参考价格').value, '2.750');
+  const figure = detail.documents[0].extraction.figures[0];
+  assert.ok(figure.reviewKey);
+  const photo = base + pathFor(revised) + '/figure?index=' + figure.index;
+  assert.equal((await fetch(photo)).status, 200);
+  for (const record of [first, revised])
+    assert.ok(
+      Buffer.from(await (await fetch(base + pathFor(record))).arrayBuffer()).equals(original),
+    );
+
+  const reviewRecords = new ProductKnowledge(path);
+  try {
+    reviewRecords.db
+      .prepare('INSERT INTO supplier_quote_review_sets VALUES(?,?,?)')
+      .run('review-1', revised.documentId, '{}');
+    reviewRecords.db
+      .prepare('INSERT INTO supplier_quote_revision_sets VALUES(?,?,?,?)')
+      .run('revision-1', first.id, revised.documentId, '{}');
+  } finally {
+    reviewRecords.close();
+  }
+  const faq = 'faq_' + randomUUID().replaceAll('-', '');
+  assert.equal(
+    (
+      await send('/faq', 'POST', {
+        id: faq,
+        version: 0,
+        question: '查找目录',
+        answer: '请查看其他资料',
+        keywords: [],
+        attachments: [first, revised, other].map(({ id, documentId }) => ({
+          productId: id,
+          documentId,
+        })),
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await send('/' + first.id, 'DELETE', { version: 1 })).status, 409);
+  assert.equal((await send('/' + first.id, 'DELETE', { version: 2 })).status, 200);
+  for (const url of [
+    base + '/' + first.id,
+    base + '/' + first.id + '?revision=1',
+    base + pathFor(first),
+    base + pathFor(revised),
+    photo,
+  ])
+    assert.equal((await fetch(url)).status, 404);
+  assert.equal(await (await fetch(base + pathFor(other))).text(), 'uncatalogued control');
+  const q = await (await fetch(base + '/faq')).json();
+  assert.deepEqual(
+    q.items[0].attachments.map((a) => a.documentId),
+    [other.documentId],
+  );
+  const k = new ProductKnowledge(path);
+  try {
+    for (const table of [
+      'product_documents',
+      'material_versions',
+      'material_upload_requests',
+      'supplier_quote_revision_sets',
+    ])
+      assert.equal(
+        k.db.prepare('SELECT count(*) n FROM ' + table + ' WHERE product_id=?').get(first.id).n,
+        0,
+      );
+    for (const table of [
+      'product_workbook_rows',
+      'workbook_image_assets',
+      'supplier_quote_review_sets',
+    ])
+      assert.equal(
+        k.db
+          .prepare('SELECT count(*) n FROM ' + table + ' WHERE document_id=?')
+          .get(revised.documentId).n,
+        0,
+      );
+    const shared = k.save({ name: '业务产品', direction: 'materials' });
+    assert.equal((await send('/' + shared.id, 'DELETE', { version: shared.version })).status, 409);
+    assert.ok(k.get(shared.id));
+  } finally {
+    k.close();
+  }
+});
+
+test('未映射的供应商报价仍可按原型号、原价和出处只读预览', async (t) => {
+  const app = createApp({
+    env: {},
+    outreachServiceFactory: () => ({ mailboxes: { list: () => [] }, close() {} }),
+  });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => app.close(resolve)));
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      ['木百叶价格表'],
+      ['编号', '图片', '品名', '型号', '单位', '梯带款手动（USD/㎡）'],
+      ['No', 'Picture', 'Item', 'Item Code', 'Unite', 'Manual ladder tape'],
+      [1, '', '椴木百叶', 'TB-001', '㎡', 25.587],
+      [2, '', '铝百叶', 'TB-002', '㎡', 9.595],
+    ]),
+    '木百叶',
+  );
+  const base = 'http://127.0.0.1:' + app.address().port + '/api/v1/materials';
+  const upload = await fetch(base + '?name=raw-prices.xlsx&mode=quote_catalog', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'Idempotency-Key': randomUUID() },
+    body: XLSX.write(book, { bookType: 'xlsx', type: 'buffer' }),
+  });
+  assert.equal(upload.status, 201);
+  const { id, documentId } = await upload.json();
+  const detail = await (await fetch(base + '/' + id)).json();
+  assert.equal(detail.documents[0].extraction.quoteRegions[0].status, 'unmapped');
+  const doc = base + '/' + id + '/document/' + documentId;
+  const rows = async (path, q) =>
+    (
+      await (
+        await fetch(doc + '/' + path + '?' + new URLSearchParams({ sheet: '木百叶', q }))
+      ).json()
+    ).rows;
+  for (const [model, value, number] of [
+    ['TB-001', '25.587', 4],
+    ['TB-002', '9.595', 5],
+  ]) {
+    const [row] = await rows('quote-preview', model);
+    assert.equal(row.number, number);
+    assert.deepEqual(row.cells[0], { ref: 'D' + number, field: '型号 / Item Code', value: model });
+    assert.equal(row.cells.find((c) => c.ref === 'F' + number).value, value);
+    assert.deepEqual(await rows('rows', model), []);
+  }
+  assert.deepEqual(await rows('quote-preview', 'TB-003'), []);
 });
 
 test('素材分段按实际长度、顺序及目标校验，完整落库前可重试且不影响原件', async (t) => {
@@ -592,7 +769,6 @@ test('素材分段按实际长度、顺序及目标校验，完整落库前可�
       body: bytes,
     });
   const path = '/parts?name=care.txt';
-  assert.equal((await send(path, 0, part.length - 1, part, 52428801)).status, 413);
   assert.equal((await send(path, 0, part.length - 1, last)).status, 400);
   assert.equal((await send(path, part.length, total - 1, last)).status, 409);
   assert.equal(
@@ -621,11 +797,7 @@ test('素材分段按实际长度、顺序及目标校验，完整落库前可�
   assert.equal(detail.documents[0].size, total);
 });
 
-test('视频额度为 80 MiB，邮件附件按 10 个、解码合计 10 MiB 校验', () => {
-  for (const name of ['样片.MOV', '样片.mp4', '样片.webm']) {
-    checkMaterialSize(name, 80 * 1024 ** 2);
-    assert.throws(() => checkMaterialSize(name, 80 * 1024 ** 2 + 1), /80 MiB/);
-  }
+test('邮件附件按 10 个、解码合计 10 MiB 校验', () => {
   const small = { name: 'extra.txt', contentBase64: 'YQ==' };
   const full = {
     name: 'mail.txt',

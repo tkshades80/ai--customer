@@ -9,6 +9,7 @@ type Passage = {
   raw?: string;
   page?: number;
   index: number;
+  vision?: boolean;
 };
 
 function passagesFor(doc: StoredDocument, facts: Reference[]) {
@@ -40,6 +41,7 @@ function passagesFor(doc: StoredDocument, facts: Reference[]) {
       location,
       page: pdf ? f.page : undefined,
       raw: f.text,
+      vision: f.source === 'vision' || f.location.startsWith('图表与图片'),
       text: facts[index]?.text ?? f.text,
     };
   });
@@ -81,12 +83,14 @@ export function MaterialPassages({
 }: Props) {
   const [query, setQuery] = useState(initialPage > 1 ? '第 ' + initialPage + ' 页' : ''),
     [usedOnly, setUsedOnly] = useState(false),
+    [visionOnly, setVisionOnly] = useState(false),
     [limit, setLimit] = useState(20);
   const [editor, setEditor] = useState<Passage | null>(null),
     [compare, setCompare] = useState(false),
     [editError, setEditError] = useState('');
   const modal = useRef<HTMLDialogElement>(null);
   const rows = passagesFor(doc, facts),
+    visionCount = rows.filter((row) => row.vision).length,
     used = rows.filter((v) => v.index >= 0).length,
     needle = query.trim().toLocaleLowerCase();
   const matches = rows
@@ -94,6 +98,7 @@ export function MaterialPassages({
     .filter(
       ({ row }) =>
         (!usedOnly || row.index >= 0) &&
+        (!visionOnly || row.vision) &&
         (!needle ||
           [row.location, row.text, row.raw].some((s) => s?.toLocaleLowerCase().includes(needle))),
     );
@@ -107,12 +112,13 @@ export function MaterialPassages({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasMore, limit, query, usedOnly]);
+  }, [hasMore, limit, query, usedOnly, visionOnly]);
   const editorKey = editor?.key;
   useEffect(() => {
     if (editorKey) modal.current?.showModal();
   }, [editorKey]);
   function edit(row: Passage) {
+    if (row.page) onPage(row.page);
     setEditor({ ...row });
     setCompare(false);
     setEditError('');
@@ -132,6 +138,7 @@ export function MaterialPassages({
       if (row.key === 'new') {
         setQuery(item.location);
         setUsedOnly(true);
+        setVisionOnly(false);
         setLimit(20);
       }
     } else setEditError('保存失败。请关闭编辑窗口查看详情，或再次保存。');
@@ -174,9 +181,10 @@ export function MaterialPassages({
       </div>
       <div className="kb-chunk-filters">
         <button
-          aria-pressed={!usedOnly}
+          aria-pressed={!usedOnly && !visionOnly}
           onClick={() => {
             setUsedOnly(false);
+            setVisionOnly(false);
             setLimit(20);
           }}
         >
@@ -186,11 +194,24 @@ export function MaterialPassages({
           aria-pressed={usedOnly}
           onClick={() => {
             setUsedOnly(true);
+            setVisionOnly(false);
             setLimit(20);
           }}
         >
           已采用 · {used}
         </button>
+        {visionCount > 0 && (
+          <button
+            aria-pressed={visionOnly}
+            onClick={() => {
+              setUsedOnly(false);
+              setVisionOnly(true);
+              setLimit(20);
+            }}
+          >
+            图像识别 · {visionCount}
+          </button>
+        )}
         {doc.extraction?.pageCount && <small>原件共 {doc.extraction.pageCount} 页</small>}
       </div>
       <div className="kb-chunks">
@@ -200,6 +221,7 @@ export function MaterialPassages({
               <span className="kb-chunk-id">
                 <AlignLeft size={13} />#{i + 1}
               </span>
+              {r.vision && <small>图像识别 · {doc.extraction?.model}</small>}
               <span className={'kb-chunk-status' + (r.index >= 0 ? ' used' : '')}>
                 {r.index >= 0 ? (
                   <>

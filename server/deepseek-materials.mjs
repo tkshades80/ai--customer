@@ -217,8 +217,9 @@ export async function readVisualAsset(file, { env, fetchImpl = fetch, onPage }) 
     ) {
       v.pictures = [{ item: v.assetOwner, uncertain: false, box: [0, 0, 1000, 1000] }];
     }
-    for (const chunk of splitMaterialText([text, ...v.facts].filter(Boolean).join('\n')))
-      facts.push({ text: chunk, page: 1, location });
+    for (const chunk of splitMaterialText(text)) facts.push({ text: chunk, page: 1, location });
+    for (const chunk of splitMaterialText(v.facts.join('\n')))
+      facts.push({ text: chunk, page: 1, location: location + ' · 图像识别', source: 'vision' });
     if (!(await collectPictures(photos, v, image, evidence, location)))
       warnings.push(location + ' · 产品归属待确认');
   }
@@ -342,10 +343,15 @@ export async function readDeepSeekMaterial(file, { env = {}, fetchImpl = fetch, 
   let library,
     pdf,
     storedBytes = 0;
-  function add(text, page, location) {
+  function add(text, page, location, source) {
     let part = 0;
     for (const chunk of splitMaterialText(text)) {
-      const fact = { text: chunk, page, location: location + (part ? ' · 续 ' + (part + 1) : '') };
+      const fact = {
+        text: chunk,
+        page,
+        location: location + (part ? ' · 续 ' + (part + 1) : ''),
+        ...(source ? { source } : {}),
+      };
       if ((storedBytes += Buffer.byteLength(JSON.stringify(fact))) > 4 * 1024 * 1024)
         throw fail(422, '识别正文过长，请分册导入。');
       facts.push(fact);
@@ -482,7 +488,7 @@ export async function readDeepSeekMaterial(file, { env = {}, fetchImpl = fetch, 
             '第 ' + number + ' 页',
           );
         const supplementalText = pageText(supplement.facts.join('\n'));
-        add(supplementalText, number, '图表与图片');
+        add(supplementalText, number, '图表与图片', 'vision');
         if (supplement.uncertain)
           warnings.push('第 ' + number + ' 页有无法确认的图内标注，请对照原件。');
         if (!text && !supplement.facts.some((s) => s.trim()))

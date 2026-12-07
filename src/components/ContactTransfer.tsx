@@ -22,7 +22,7 @@ const statuses: Record<ContactChange['status'], string> = {
   insufficient_evidence: '证据不足',
 };
 
-function ChangeList({ entries }: { entries: ContactChange[] }) {
+export function ChangeList({ entries }: { entries: ContactChange[] }) {
   return (
     <ul className="directory-changes">
       {entries.map((entry, index) => (

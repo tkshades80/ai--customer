@@ -11,7 +11,11 @@ import { hasSupplierQuote } from './supplier-workbooks.mjs';
 import { legacyWorkbookType } from './legacy-workbooks.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mailSite, siteAllowsProduct } from '../src/domain/mail-site.mjs';
-import { isPagedMaterial, pagedMaterialTypes } from '../src/domain/material-upload.mjs';
+import {
+  isPagedMaterial,
+  pagedMaterialTypes,
+  reparseModes,
+} from '../src/domain/material-upload.mjs';
 import { parameterMode, linkParameter } from './model-parameters.mjs';
 import { fixedCatalogSha256, sheetLayout } from '../src/domain/workbook-layout.mjs';
 import { workbookType } from './product-workbooks.mjs';
@@ -748,6 +752,113 @@ export class MaterialLibrary {
       if (regions.length) return regions;
     }
     return [];
+  }
+  async reparse(id, documentId, { mode, version, env, fetchImpl, onPage }) {
+    const product = this.get(id);
+    const doc = this.k.documents.list(id).find((d) => d.id === documentId);
+    if (
+      !doc ||
+      doc.referencePages ||
+      doc.markdownImageFor ||
+      product.status === 'archived' ||
+      (product.materialOnly && !product.documentIds?.includes(documentId)) ||
+      (version !== undefined && version !== product.version)
+    )
+      throw fail(409, '只能重新解析当前在用版本，请刷新资料。');
+    if (mode && !reparseModes(doc.contentType).includes(mode))
+      throw fail(400, '此文件不支持所选解析方式。');
+    const currentMode = doc.extraction?.mode ?? doc.parseMode ?? 'rich_layout_recognition';
+    const needsVersion =
+      mode &&
+      (mode !== currentMode ||
+        mode === quoteMode ||
+        (!doc.parseMode && /^(image|video)\//u.test(doc.contentType)));
+    if (!needsVersion) {
+      if (currentMode === 'asset_only') throw fail(400, '请选择要使用的解析方式。');
+      await this.k.documents.extract(id, documentId, {
+        env,
+        fetchImpl,
+        material: true,
+        onPage,
+        mode,
+        reparse: true,
+      });
+      return { ok: true };
+    }
+    if (this.k.documents.running.has(documentId)) throw fail(409, '正在解析此原件，请稍后重试。');
+    const next = {
+      ...this.k.documents.get(id, documentId),
+      parseMode: mode,
+      mode,
+    };
+    const prepared = await this.k.documents.prepareReplacement(next, {
+      material: true,
+      env,
+      fetchImpl,
+      onPage,
+      mode,
+    });
+    if (prepared.extraction.parameters?.length === 0)
+      throw fail(422, '未读到可确认的型号参数，当前版本继续可用。');
+    return transaction(this.db, () => {
+      const current = this.get(id);
+      if (current.version !== product.version || current.status === 'archived')
+        throw fail(409, '素材已变更，请刷新后重试。');
+      const revised = this.k.documents.store(id, next, 'reparse:' + current.version + ':' + mode);
+      this.k.documents.saveExtraction(revised.id, prepared);
+      const documentIds = current.documentIds?.includes(documentId)
+        ? current.documentIds.map((value) => (value === documentId ? revised.id : value))
+        : [revised.id, ...(current.documentIds ?? [])];
+      const saved = this.k.save({
+        ...current,
+        parameterSet: current.documentIds?.[0] === documentId ? undefined : current.parameterSet,
+        quoteReviewSet:
+          current.documentIds?.[0] === documentId ? undefined : current.quoteReviewSet,
+        quoteRevisionSet:
+          current.documentIds?.[0] === documentId ? undefined : current.quoteRevisionSet,
+        documentIds,
+        status: 'draft',
+        approvedBy: '',
+        sourceFacts: current.sourceFacts?.filter((fact) => fact.documentId !== documentId),
+        cellEdits: current.cellEdits?.filter((edit) => edit.documentId !== documentId),
+      });
+      return { ok: true, documentId: revised.id, version: saved.version };
+    });
+  }
+  delete(id, version) {
+    return transaction(this.db, () => {
+      const product = this.get(id);
+      if (!product.materialOnly) throw fail(409, '只能永久删除素材库单独导入的资料。');
+      if (product.version !== version) throw fail(409, '素材已变更，请刷新后重试。');
+      const ids = this.db.prepare('SELECT id FROM product_documents WHERE product_id=?').all(id);
+      if (
+        ids.some((doc) => this.k.documents.running.has(doc.id)) ||
+        Array.from(this.k.documents.running.keys()).some((key) => key?.productId === id)
+      )
+        throw fail(409, '正在解析此素材，请等解析完成后再删除。');
+      this.db
+        .prepare(
+          `
+        UPDATE material_faq
+        SET attachments=(SELECT json_group_array(json(a.value)) FROM json_each(attachments) a
+          WHERE json_extract(a.value,'$.productId') IS NOT ?),
+          version=version+1, updatedAt=?
+        WHERE EXISTS(SELECT 1 FROM json_each(attachments) a WHERE json_extract(a.value,'$.productId')=?)
+      `,
+        )
+        .run(id, new Date().toISOString(), id);
+      this.k.documents.deleteForProduct(id);
+      for (const table of [
+        'material_versions',
+        'material_upload_requests',
+        'product_knowledge_requests',
+        'supplier_quote_revision_sets',
+        'supplier_quote_parse_attempts',
+        'material_external_videos',
+      ])
+        this.db.prepare('DELETE FROM ' + table + ' WHERE product_id=?').run(id);
+      this.db.prepare('DELETE FROM product_knowledge WHERE id=?').run(id);
+    });
   }
   async attachEvidence(id, { name, bytes, version }) {
     const product = this.get(id);

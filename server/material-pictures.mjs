@@ -19,11 +19,12 @@ export async function jpegPreview(bytes) {
     .toBuffer();
 }
 export async function workbookPictures(pictures, owners, warnings) {
-  const photos = [];
+  const photos = [],
+    figures = [];
   let total = 0;
-  for (const { sheet, row, col, singleRow, image } of pictures) {
+  for (const { sheet, row, col, singleRow, endRow, image } of pictures) {
     const item = owners.get(sheet)?.get(row + ',' + col) ?? owners.get(sheet)?.get(row);
-    if (!item || !singleRow || !image) continue;
+    if ((!item && singleRow) || !image) continue;
     let jpeg;
     try {
       jpeg = await jpegPreview(Buffer.from(image, 'base64'));
@@ -33,9 +34,20 @@ export async function workbookPictures(pictures, owners, warnings) {
     if (jpeg.length > 524288) continue;
     total += jpeg.length;
     if (total > 64 * 1024 ** 2) throw Error('图片预览超限');
-    photos.push({ sheet, item, origin: sheet + ' · 第 ' + row + ' 行', jpeg });
+    if (singleRow) {
+      photos.push({ sheet, item, origin: sheet + ' · 第 ' + row + ' 行', jpeg });
+    } else {
+      figures.push({
+        label: endRow > row ? '跨行原图' : '原表图片',
+        source: sheet + ' · 第 ' + (endRow > row ? row + '–' + endRow : row) + ' 行',
+        sheet,
+        row,
+        endRow,
+        jpeg,
+      });
+    }
   }
-  const missing = pictures.length - photos.length;
+  const missing = pictures.length - photos.length - figures.length;
   if (missing) warnings.push(missing + ' 张插图需核对所属产品，可在原件中查看。');
-  return photos;
+  return { photos, figures };
 }

@@ -426,7 +426,7 @@ export function App({
                     hidden={!!taskBehindSettings}
                     style={!taskBehindSettings ? { display: 'contents' } : undefined}
                   >
-                    <Automation />
+                    <Automation customsSettingsOpen={!!taskBehindSettings} />
                   </div>
                 }
               />

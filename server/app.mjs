@@ -25,7 +25,18 @@ import {
 } from './initial-page.mjs';
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
-import { ContactDirectory, contactFileBytes } from './contact-directory.mjs';
+import { validateHunterGrades } from './acquisition-hunter.mjs';
+import { ContactResearch } from './contact-research.mjs';
+import {
+  activeContactConnectionId,
+  contactConnectionStatus,
+  resolveContactConnection,
+} from './contact-connections.mjs';
+import {
+  ContactDirectory,
+  contactFileBytes,
+  hasNamedProcurementEmail,
+} from './contact-directory.mjs';
 import { CustomerExports } from './customer-exports.mjs';
 import { reviewWebsiteContacts } from './contact-website-review.mjs';
 import { countryTarget, validateTarget } from './search-target.mjs';
@@ -43,7 +54,8 @@ import {
   reviewBrowserPage,
 } from './acquisition-reviews.mjs';
 import { createAcquisitionProvider } from './acquisition-provider.mjs';
-import { ApiConnections } from './api-connections.mjs';
+import { ApiConnections, contactConnectionFields } from './api-connections.mjs';
+import { createCustomsGateway } from './customs-gateway.mjs';
 import { AcquisitionSchedules } from './acquisition-schedules.mjs';
 import { ProductCatalog } from './product-catalog.mjs';
 import { workbookPage } from './product-workbooks.mjs';
@@ -109,6 +121,8 @@ function validateResourceBudget(value) {
 }
 export function validateInput(input, { requireOutreachConfirmation = false } = {}) {
   const target = validateTarget(input);
+  if (input.hunter_grades !== undefined)
+    target.hunter_grades = validateHunterGrades(input.hunter_grades);
   if (input.auto_first_touch !== undefined)
     target.auto_first_touch = validateAutoFirstTouch(input.auto_first_touch);
   if (
@@ -170,6 +184,7 @@ export function createApp({
   brandingOptions,
   localMailInspection,
   readContactWebsite,
+  contactGatewayRequest,
   whatsappOptions,
 } = {}) {
   const publicOrigin = env.PUBLIC_ORIGIN;
@@ -184,6 +199,7 @@ export function createApp({
     Boolean(env.RELEASE_MAINTENANCE_PATH && existsSync(env.RELEASE_MAINTENANCE_PATH));
   let apiRequests = 0;
   const connections = new ApiConnections({ env, path: env.CONNECTIONS_PATH });
+  const customs = createCustomsGateway({ connections, env, fetchImpl });
   const mailTracking = new MailTrackingSettings(connections);
   let provider = createAcquisitionProvider({
     isMaintaining,
@@ -195,6 +211,7 @@ export function createApp({
   const brandingCache = new BrandingCache({ path: env.BRANDING_CACHE_PATH, ...brandingOptions });
   let leadLibrary;
   let customerExports;
+  let contactResearch;
   let leadPerformance = new LeadPerformance();
   const library = () => {
     if (!leadLibrary) {
@@ -262,6 +279,7 @@ export function createApp({
       recordTargetCountry: (id, country) => library().recordTargetCountry(id, country),
       isMaintaining,
       onOutreachChange: () => wakeAutomaticOutreach(),
+      contactConnectionId: () => activeContactConnectionId(connections.environment()),
     }));
   let acquisitionReviews;
   const reviews = () =>
@@ -272,6 +290,9 @@ export function createApp({
     const totals = { manualInserted, confirmedInserted: (snapshot.inserted || 0) + manualInserted };
     if (summary) return { ...snapshot, ...totals };
     const resolutions = reviews().forJob(job.id);
+    const contactLookupStates = job.input?.hunter_grades?.length
+      ? acquisitionContactLookupStates(job.id)
+      : null;
     const progressId =
       job.current?.operation_id ||
       (job.pendingSearch && job.searchStats.at(-1)?.discoveryRequestId);
@@ -285,6 +306,11 @@ export function createApp({
       rows: snapshot.rows.map((row, index) => ({
         ...row,
         ...(resolutions.has(index) ? { review_resolution: resolutions.get(index) } : {}),
+        ...(contactLookupStates && contactLookupStates.has(row.record_id)
+          ? { contactLookup: contactLookupStates.get(row.record_id) }
+          : contactLookupStates && row.result === 'duplicate'
+            ? { contactLookup: { status: 'skipped', message: '本轮未新增此客户' } }
+            : {}),
       })),
     };
   };
@@ -604,7 +630,10 @@ export function createApp({
                   provider.snapshotCleanupPending(),
               ),
             ),
-            direct: Number(Boolean(directTask)) + activeReviews.size,
+            direct:
+              Number(Boolean(directTask)) +
+              activeReviews.size +
+              Number(Boolean(contactResearch?.running)),
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
             whatsapp: Number(Boolean(whatsapp?.work || whatsapp?.mediaWork)),
@@ -787,11 +816,19 @@ export function createApp({
           const result = await business.handle(request, url, readJson);
           return json(response, result.status, result.body);
         }
-        if ([mailTrackingSettingsPath, mailTrackingSettingsPath + '/test'].includes(url.pathname)) {
+        if (
+          [
+            mailTrackingSettingsPath,
+            mailTrackingSettingsPath + '/test',
+            mailTrackingSettingsPath + '/recipients',
+          ].includes(url.pathname)
+        ) {
           const actor = mailTrackingAdmin(env, request);
           await mailTracking.ready;
           const service = outreach();
           const flow = service.mailReturnFlow;
+          if (url.pathname.endsWith('/recipients') && request.method === 'PUT')
+            return json(response, 200, flow.verification.saveRecipients(await readJson(request)));
           if (url.pathname.endsWith('/test') && request.method === 'POST')
             return json(
               response,
@@ -816,6 +853,32 @@ export function createApp({
           }
           throw new ApiError(405, '不支持此邮件回流设置操作');
         }
+        if (url.pathname === '/api/v1/connections/contact-lookup') {
+          if (request.method === 'GET')
+            return json(response, 200, connections.contactConnections());
+          if (request.method === 'POST')
+            return json(response, 200, connections.contactConnections(await readJson(request)));
+          throw new ApiError(405, '不支持此联系人连接操作');
+        }
+        if (
+          url.pathname === '/api/v1/connections/contact-lookup/check' &&
+          request.method === 'POST'
+        ) {
+          const id = url.searchParams.get('id') ?? undefined;
+          const { env, adapter } = resolveContactConnection(connections.environment(), id);
+          return json(response, 200, {
+            provider: adapter.label,
+            ...(await adapter.check(env, fetchImpl, contactGatewayRequest)),
+          });
+        }
+        if (url.pathname === '/api/v1/connections/customs') {
+          if (request.method === 'GET') return json(response, 200, customs.view());
+          if (request.method === 'PUT')
+            return json(response, 200, customs.save(await readJson(request, 8192)));
+          throw new ApiError(405, '不支持的海关连接操作');
+        }
+        if (url.pathname === '/api/v1/connections/customs/test' && request.method === 'POST')
+          return json(response, 200, await customs.test(await readJson(request, 8192)));
         if (url.pathname === '/api/v1/connections') {
           if (request.method === 'GET') return json(response, 200, connections.view());
           if (request.method === 'PUT') {
@@ -827,10 +890,12 @@ export function createApp({
             // Material parsing keeps one key for the entire request, including remote file cleanup.
             // Product-document settings retain their existing in-flight extraction guard.
             const independent =
+              body?.webSearchConnections === undefined &&
               keys.length > 0 &&
               keys.every(
                 (key) =>
                   key === 'MATERIAL_DEEPSEEK_API_KEY' ||
+                  contactConnectionFields.has(key) ||
                   (!productKnowledge?.documents.running.size &&
                     /^DOCUMENT_MODEL_(BASE_URL|API_KEY|MODEL)$/.test(key)),
               );
@@ -839,6 +904,7 @@ export function createApp({
             const document = productKnowledge?.documents.running.keys().next().value;
             const blocker =
               directTask ||
+              (contactResearch?.running && '联系人查询正在执行') ||
               (review && `获客企业核实（${review}）正在执行`) ||
               (business.active && '客户业务写入正在执行') ||
               (business.syncing && '客户业务同步正在执行') ||
@@ -851,6 +917,7 @@ export function createApp({
             leadLibrary?.close();
             leadLibrary = undefined;
             customerExports = undefined;
+            contactResearch = undefined;
             leadPerformance = new LeadPerformance();
             overview.reset();
             business.reset();
@@ -979,6 +1046,8 @@ export function createApp({
           return json(response, 200, { product, feishu: await productMirror().sync(product) });
         }
         const prefix = '/api/v1/acquisition';
+        if (url.pathname === `${prefix}/customs/shipments` && request.method === 'POST')
+          return json(response, 200, await customs.query(await readJson(request, 8192)));
         if (url.pathname === `${prefix}/platform-filters/test` && request.method === 'POST') {
           const input = await readJson(request, 32 * 1024);
           return json(
@@ -1176,6 +1245,33 @@ export function createApp({
             return await manager.download(response, id, number);
           throw new ApiError(405, '不支持的导出操作');
         }
+        const lookupRoute = url.pathname.match(
+          /^\/api\/v1\/leads\/contact-lookup(?:\/([a-f0-9-]{36})(?:\/(retry|preview|confirm))?)?$/,
+        );
+        if (lookupRoute) {
+          const [, id, action] = lookupRoute;
+          const manager = contactLookup();
+          if (!id && request.method === 'GET')
+            return json(response, 200, {
+              ...contactConnectionStatus(connections.environment()),
+              jobs: manager.list(url.searchParams.get('customer')),
+            });
+          if (!id && request.method === 'POST') {
+            const input = await readJson(request);
+            return json(response, 202, manager.submit(input?.ids, input?.scope));
+          }
+          if (id && !action && request.method === 'GET') {
+            manager.wake();
+            return json(response, 200, manager.get(id));
+          }
+          if (action === 'retry' && request.method === 'POST')
+            return json(response, 202, manager.retry(id));
+          if (action === 'preview' && request.method === 'GET')
+            return json(response, 200, manager.preview(id));
+          if (action === 'confirm' && request.method === 'POST')
+            return json(response, 200, manager.confirm(id, (await readJson(request))?.token));
+          throw new ApiError(405, '不支持此 联系人查询操作');
+        }
         const directoryBatchRoute = url.pathname.match(
           /^\/api\/v1\/leads\/contact-directory\/(preview|confirm|pending)$/,
         );
@@ -1363,7 +1459,10 @@ export function createApp({
           return json(response, 200, await brandingCache.get(lead));
         }
         if (url.pathname === `${prefix}/status` && request.method === 'GET')
-          return json(response, 200, provider.info);
+          return json(response, 200, {
+            ...provider.info,
+            contactLookupConfigured: contactConnectionStatus(connections.environment()).configured,
+          });
         if (
           url.pathname === `${prefix}/jobs` &&
           request.method === 'GET' &&
@@ -1757,6 +1856,53 @@ export function createApp({
       () => business.state().store.development(),
       isMaintaining,
     ));
+  const contactLookup = () =>
+    (contactResearch ??= new ContactResearch(library(), {
+      getEnv: () => connections.environment(),
+      fetchImpl,
+      gatewayRequest: contactGatewayRequest,
+      isMaintaining,
+      reviewWebsite: (lead, names) =>
+        reviewWebsiteContacts(lead, provider.savedContactEvidence(lead), readContactWebsite, names),
+    }));
+  const acquisitionContactLookupStates = (id) => {
+    const entries = jobs().hunterDispatch.forJob(id);
+    const results = entries.some((item) => item.state === 'queued')
+      ? contactLookup().summaries(
+          entries.filter((item) => item.state === 'queued').map((item) => item.hunter_id),
+        )
+      : new Map();
+    return new Map(
+      entries.map((item) => [
+        item.record_id,
+        item.state === 'queued'
+          ? { status: 'queued', ...results.get(item.hunter_id), jobId: item.hunter_id }
+          : { status: item.state === 'pending' ? 'queued' : item.state, message: item.message },
+      ]),
+    );
+  };
+  const dispatchAcquisitionContactLookup = () => {
+    batch?.hunterDispatch.dispatch((item) => {
+      const manager = contactLookup();
+      if (manager.exists(item.hunter_id)) return;
+      const lead = manager.directory.lead(item.record_id);
+      if (
+        domainKey(lead.website) !== item.domain ||
+        manager.directory.read(lead).former_website !== undefined
+      )
+        return '客户官网缺失或已变更，请先核实';
+      const decorated = provider.decorateLeads({ leads: [lead] }, { withResponsibilities: true })
+        .leads[0];
+      if (hasNamedProcurementEmail(decorated, manager.directory.view(lead).owners))
+        return '已有可通过商务邮箱联系的采购负责人';
+      manager.submit(
+        [lead.id],
+        library().scope,
+        item.hunter_id,
+        item.connection_id === '' ? null : (item.connection_id ?? undefined),
+      );
+    });
+  };
   const startBackground = () => {
     if (backgroundStarted || isMaintaining()) return;
     backgroundStarted = true;
@@ -1774,6 +1920,12 @@ export function createApp({
       else {
         startBackground();
         exports().wake();
+        try {
+          dispatchAcquisitionContactLookup();
+          contactLookup().wake();
+        } catch (error) {
+          console.error('联系人后台补查暂未启动：' + (error.code || 'unknown'));
+        }
         void provider.maintainPageSnapshots()?.catch((error) => {
           console.error('官网快照清理失败：' + error.message);
         });
@@ -1785,7 +1937,7 @@ export function createApp({
   });
   server.on('close', () => {
     shuttingDown = true;
-    for (const { timer } of materialUploads.values()) clearTimeout(timer);
+    for (const upload of materialUploads.values()) upload.dispose();
     materialUploads.clear();
     clearInterval(maintenanceTimer);
     clearInterval(operationalTimer);
@@ -1799,7 +1951,12 @@ export function createApp({
       productKnowledge?.close();
       await provider.close();
     };
-    const pending = [batch?.close(), business.close(), whatsapp?.close()].filter(Boolean);
+    const pending = [
+      batch?.close(),
+      business.close(),
+      whatsapp?.close(),
+      contactResearch?.running,
+    ].filter(Boolean);
     cleanupWork = Promise.allSettled(pending).then(cleanup);
     void cleanupWork.catch((error) => console.error(error.message));
     schedules?.close();

@@ -21,6 +21,9 @@
   gap: 6px;
   max-width: 100%;
 }
+.mail-return-filters select {
+  max-width: 100%;
+}
 .mail-return-totals {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
@@ -123,4 +126,30 @@
   margin: 0;
   padding-left: 20px;
   overflow-wrap: anywhere;
+}
+.modal:has(> .mail-tracking-recipient-editor) {
+  max-width: calc(100vw - 30px);
+}
+.mail-tracking-recipient-editor {
+  display: grid;
+  gap: 12px;
+}
+.mail-tracking-recipient-editor .mail-return-filters label,
+.mail-tracking-recipient-editor input {
+  min-width: 0;
+}
+.mail-tracking-recipient-editor ul {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+}
+.mail-tracking-recipient-editor li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mail-tracking-recipient-editor .modal-actions {
+  margin-top: 0;
+  flex-wrap: wrap;
 }

@@ -5,11 +5,13 @@ import type {
   AcquisitionSchedule,
   ScheduleTiming,
   ConnectionSettings,
+  WebSearchConnectionInput,
   ProductSelection,
   DiscoveryQuery,
   WebsiteCollectionAttempt,
   AcquisitionReviewDecision,
 } from '../domain/types';
+import type { Config } from '../domain/acquisition-sources';
 
 export type ExecutionRecordGroup = 'running' | 'paused' | 'history';
 export type ExecutionRecord = Pick<
@@ -300,21 +302,76 @@ export const acquisitionApi = {
   status: () => request<IntegrationStatus>('/status'),
 };
 
-async function connectionsRequest(init?: RequestInit): Promise<ConnectionSettings> {
-  const response = await fetch('/api/v1/connections', {
+async function connectionsRequest<T>(init?: RequestInit, path = '', timeout = 15000): Promise<T> {
+  const response = await fetch('/api/v1/connections' + path, {
     ...init,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(timeout),
   });
   const body = await response.json().catch(() => ({ error: '服务未返回有效 JSON' }));
   if (!response.ok) throw new Error(body.error || '连接设置读取失败');
   return body;
 }
 export const connectionsApi = {
-  get: () => connectionsRequest(),
-  save: (values: Record<string, string>, clear: string[]) =>
-    connectionsRequest({
+  get: () => connectionsRequest<ConnectionSettings>(),
+  save: (
+    values: Record<string, string>,
+    clear: string[],
+    webSearchConnections?: WebSearchConnectionInput[],
+  ) =>
+    connectionsRequest<ConnectionSettings>({
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ values, clear }),
+      body: JSON.stringify({ values, clear, webSearchConnections }),
+    }),
+};
+
+export type CustomsConnection = {
+  provider: string;
+  status: 'saved' | 'connected' | 'failed';
+  revision: string;
+};
+export type CustomsSettings = {
+  providers: { id: string; label: string; available: boolean }[];
+  connection: CustomsConnection | null;
+};
+export type ShipmentPage = {
+  records: {
+    id: string;
+    billNumber: string;
+    date: string;
+    description: string;
+    hsCode: string;
+    buyer: string;
+    exporter: string;
+    market: string;
+  }[];
+  hasMore: boolean;
+};
+export const customsApi = {
+  get: () => connectionsRequest<CustomsSettings>(undefined, '/customs'),
+  save: (provider: string, apiKey: string, revision: string | null) =>
+    connectionsRequest<CustomsSettings>(
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, apiKey, revision }),
+      },
+      '/customs',
+    ),
+  test: (revision: string) =>
+    connectionsRequest<CustomsSettings>(
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision }),
+      },
+      '/customs/test',
+      35000,
+    ),
+  shipments: (query: Config['query'], country: string, revision: string, page: number) =>
+    request<ShipmentPage>('/customs/shipments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...query, country, revision, page }),
     }),
 };

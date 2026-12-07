@@ -11,6 +11,7 @@ const { values } = parseArgs({
     port: { type: 'string', default: '14549' },
     'reject-first': { type: 'boolean' },
     'tracking-disabled': { type: 'boolean' },
+    'keep-settings': { type: 'boolean' },
   },
 });
 const port = Number(values.port);
@@ -19,6 +20,11 @@ const preview = await startPreviewTrackingDemo({
   port,
   tracking: !values['tracking-disabled'],
   rejectFirst: values['reject-first'],
+  connectionsPath: values['keep-settings']
+    ? fileURLToPath(
+        new URL(`../.codex-tmp/preview-tracking/connections-${port}.json`, import.meta.url),
+      )
+    : undefined,
 });
 const dir = new URL('../.codex-tmp/preview-tracking/samples/', import.meta.url);
 try {

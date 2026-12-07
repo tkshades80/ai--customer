@@ -43,13 +43,19 @@ function isolation(t, search, intake = {}) {
     const provider = {
       'https://api.anysearch.com/v1/search': 'anysearch',
       'https://api.deepseek.com/v1/tools/search': 'deepseek',
+      'https://api.tavily.com/search': 'tavily',
     }[url];
     if (provider) {
       if (provider === 'anysearch') {
         assert.equal(new Headers(opts.headers).has('Authorization'), false);
         assert.equal(body.max_results, 10);
       }
-      const call = { provider, query: body.query, id: opts.headers['X-Client-Request-Id'] };
+      const call = {
+        provider,
+        query: body.query,
+        id: opts.headers['X-Client-Request-Id'],
+        ...(provider === 'tavily' ? { credential: opts.headers.Authorization } : {}),
+      };
       calls.push(call);
       const result = await search(call, calls);
       const status = result.status || 200;
@@ -128,7 +134,53 @@ function isolation(t, search, intake = {}) {
   };
   return { calls, reads, open, env };
 }
-async function start(api, target, budget, key = 'regression', country = 'United States') {
+
+test('仅获客为同一搜索依次尝试同平台两把密钥，分别保存回执和入库结果', async (t) => {
+  const fixture = isolation(t, ({ credential }) =>
+    credential === 'Bearer fixture-one' ? { status: 432 } : { items: [pine, elm] },
+  );
+  fixture.env.WEB_SEARCH_CONNECTIONS = JSON.stringify([
+    { id: 'first', provider: 'tavily', apiKey: 'fixture-one' },
+    { id: 'second', provider: 'tavily', apiKey: 'fixture-two' },
+    { id: 'unused', provider: 'tavily', apiKey: 'fixture-three' },
+  ]);
+  await fixture.open(async (api) => {
+    const job = await settled(
+      api,
+      await start(api, 2, undefined, 'rotation', 'United States', { webCredits: 1 }),
+    );
+    const [first, second] = fixture.calls;
+    assert.deepEqual(
+      [first.credential, second.credential],
+      ['Bearer fixture-one', 'Bearer fixture-two'],
+    );
+    assert.equal(first.query, second.query);
+    assert.notEqual(first.id, second.id);
+    assert.ok(!fixture.calls.some(({ credential }) => credential === 'Bearer fixture-three'));
+    assert.deepEqual(
+      job.searchStats[0].paid_requests.map(({ connection_id, status }) => [connection_id, status]),
+      [
+        ['first', 'failed'],
+        ['second', 'completed'],
+      ],
+    );
+    assert.equal(job.inserted, 2);
+    const { leads } = await (await fetch(api + '/leads/real/list?page=1')).json();
+    assert.deepEqual(leads.map(({ name, website }) => [name, website]).sort(), [
+      [elm.name, elm.url],
+      [pine.name, pine.url],
+    ]);
+  });
+});
+
+async function start(
+  api,
+  target,
+  budget,
+  key = 'regression',
+  country = 'United States',
+  resourceBudget,
+) {
   const res = await fetch(api + '/acquisition/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
@@ -140,6 +192,7 @@ async function start(api, target, budget, key = 'regression', country = 'United 
       acquisition_channel: 'web',
       target_count: target,
       ...(budget ? { research_budget: budget } : {}),
+      ...(resourceBudget ? { resource_budget: resourceBudget } : {}),
       auto_first_touch: false,
       auto_follow_up: false,
     }),

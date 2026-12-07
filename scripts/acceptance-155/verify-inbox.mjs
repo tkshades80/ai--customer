@@ -65,6 +65,7 @@ async function uploadResult(page, saved) {
   return processed.json();
 }
 async function confirmMappings({ page, button }) {
+  await button('报价审核').click();
   const regions = page.getByRole('combobox', { name: '报价区域' });
   assert.equal(await regions.locator('option').count(), 2);
   for (const index of [0, 1]) {
@@ -112,7 +113,6 @@ async function importV1(R) {
     .setInputFiles({ name, mimeType: mime, buffer: await inputs.verify(name) });
   const source = await uploadResult(page, saved);
   await button('预览 supplier-S-v1').click({ timeout: 65_000 });
-  await page.getByRole('region', { name: '供应商报价区域' }).waitFor();
   await confirmMappings(R);
   const choose = page.getByRole('combobox', { name: '报价区域' });
   await choose.selectOption({ index: 0 });
@@ -140,6 +140,7 @@ async function importV1(R) {
   await row(page, 'WT-007-H').getByRole('button', { name: '审核报价', exact: true }).click();
   await status(page, '报价已审核');
   await page.reload();
+  await button('报价审核').click();
   await page.getByRole('region', { name: '供应商报价区域' }).waitFor();
   await choose.selectOption({ index: 0 });
   assert.equal(await amount.inputValue(), manifest.quotes['WT-007'].reviewedPrice);
@@ -165,7 +166,6 @@ async function replaceByV2(R, source) {
   const revised = await uploadResult(page, saved);
   await status(page, '已保存新版本');
   await button('关闭文件信息').click();
-  await button('图文清单').click();
   await confirmMappings(R);
   const comparison = page.getByRole('region', { name: '报价换版' });
   await comparison

@@ -3,7 +3,9 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
+import { AcquisitionHunterDispatch } from './acquisition-hunter.mjs';
 import { domainKey } from './website-identity.mjs';
+import { webQuotaExhausted } from './research-providers.mjs';
 import {
   productiveSearch,
   regionalSearchAfter,
@@ -131,7 +133,7 @@ const labels = {
   target_reached: '已达到新增目标',
   research_limit: '已达到研究次数上限',
   resource_limit: '任务资源额度已用尽，已保留执行进度',
-  search_quota_exhausted: '本轮两个搜索服务的额度均已用尽，已有候选已处理',
+  search_quota_exhausted: '本轮可用搜索连接的额度均已用尽，已有候选已处理',
   search_limit: '已达到搜索次数上限',
   time_limit: '已达到 6 小时运行上限',
   exhausted: '当前筛选条件下的候选已处理完',
@@ -251,6 +253,7 @@ export class BatchJobs {
     acquisitionWorkflowFor,
     assertAutomaticIdentityIntegrity = () => {},
     onOutreachChange = () => {},
+    contactConnectionId = () => null,
     recoveryIntervalMs = 15000,
     isMaintaining = () => false,
   }) {
@@ -294,6 +297,8 @@ export class BatchJobs {
     this.schedule = schedule;
     this.provider = provider;
     this.scope = scope || provider;
+    this.hunterDispatch = new AcquisitionHunterDispatch(this.db, this.scope);
+    this.contactConnectionId = contactConnectionId;
     this.identityVersion = identityVersion;
     this.acquisitionWorkflowFor = acquisitionWorkflowFor;
     this.assertAutomaticIdentityIntegrity = assertAutomaticIdentityIntegrity;
@@ -1802,6 +1807,7 @@ export class BatchJobs {
         const country = countryFor(output.research?.actual_country) || countryFor(record.market);
         if (country) acceptedRow.actual_country = country.name;
       }
+      this.hunterDispatch.capture(job, acceptedRow, this.contactConnectionId);
       if (output.paid_requests?.length) acceptedRow.paid_requests = output.paid_requests;
       if (output.web_usage && (job.batch || output.web_usage.web_extract_calls))
         acceptedRow.web_usage = output.web_usage;
@@ -1940,9 +1946,9 @@ export class BatchJobs {
               if (
                 receipt.kind === 'web_search' &&
                 receipt.status === 'failed' &&
-                receipt.http_status === 402
+                webQuotaExhausted(receipt.provider, receipt.http_status)
               )
-                exhaustedProviders.add(receipt.provider);
+                exhaustedProviders.add(receipt.connection_id || receipt.provider);
             }
           }
           if (
@@ -2130,6 +2136,14 @@ export class BatchJobs {
                 ? error.message
                 : '本次搜索未取得结果';
             metric.completedAt = new Date(this.now()).toISOString();
+            if (error.code === 'WEB_SEARCH_QUOTA_EXHAUSTED') {
+              j.pendingSearch = null;
+              delete j.pendingMetricId;
+              if (market) {
+                if (this.closeMarket(j, 'unavailable', metric.error)) continue;
+              } else this.finish(j, 'search_quota_exhausted');
+              return;
+            }
             if (search.directory_id) {
               metric.error = '名录读取失败，本市场继续关键词搜索';
               j.pendingSearch = null;
@@ -2208,6 +2222,17 @@ export class BatchJobs {
             if (d && !j.skippedDomains.includes(d)) {
               j.skippedDomains.push(d);
               j.skipped++;
+              if (j.input.hunter_grades?.length && c.record_id) {
+                j.rows.push({
+                  result: 'duplicate',
+                  domain: domainKey(c.url),
+                  source_url: c.url,
+                  record_id: c.record_id,
+                  name: c.name || c.company_name,
+                  search_id: metric.id,
+                  target_country: market?.country,
+                });
+              }
             }
           }
           for (const c of found.candidates || []) {

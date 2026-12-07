@@ -370,6 +370,9 @@ export async function requestPublicWebsite(
     proxyImpl = websiteProxyUrl,
     accept = 'text/html',
     handleResponse,
+    method = 'GET',
+    body,
+    requestHeaders,
   } = {},
 ) {
   if (!websiteUrl(url.href))
@@ -396,13 +399,14 @@ export async function requestPublicWebsite(
         agent,
         servername: url.hostname,
         signal,
-        method: 'GET',
+        method,
         maxHeaderSize: 16384,
         headers: {
           Host: url.host,
           'User-Agent': WEBSITE_USER_AGENT,
           Accept: accept,
           'Accept-Encoding': 'identity',
+          ...requestHeaders,
         },
         lookup: (_host, options, callback) =>
           options?.all
@@ -437,7 +441,7 @@ export async function requestPublicWebsite(
     );
     req.on('close', () => agent.destroy());
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 export async function discoverBranding(

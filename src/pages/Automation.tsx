@@ -60,12 +60,12 @@ import { formatBeijingTime } from '../domain/date-time.mjs';
 import { ScheduledAcquisition } from './ScheduledAcquisition';
 import { ExecutionRecords } from './ExecutionRecords';
 
-import { AcquisitionSources } from '../components/AcquisitionSources';
+import { LiveSourceOptions } from '../components/CustomsShipments';
 import { defaultConfig, labels, type Source } from '../domain/acquisition-sources';
 const localDemo = import.meta.env?.DEV && import.meta.env?.MODE === 'local-sources';
 const SourceOptions = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.DemoSourceOptions })))
-  : AcquisitionSources;
+  : LiveSourceOptions;
 const SourceResults = localDemo
   ? lazy(() => import('../demo/SourcePanels').then((m) => ({ default: m.SourceResults })))
   : null;
@@ -78,6 +78,7 @@ type Submission = {
   timing: ScheduleTiming;
 };
 const submissionStorage = 'shadeflow:pending-acquisition-v2';
+const hunterGrades = ['A', 'B', 'C'] as const;
 const acquisitionOnly = { auto_first_touch: false, auto_follow_up: false };
 const initialInput: WorkflowInput = {
   query_mode: 'auto',
@@ -141,7 +142,9 @@ const DirectoryPrototype =
     ? lazy(() => import('./DirectoryPrototype'))
     : null;
 
-export function Automation() {
+export function Automation({
+  customsSettingsOpen = false,
+}: { customsSettingsOpen?: boolean } = {}) {
   const { notify } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const editId = params.get('edit');
@@ -243,7 +246,7 @@ export function Automation() {
         if (!alive) return;
         if (job.sourceDeletedAt || job.scheduleId || !['completed', 'partial'].includes(job.status))
           throw new Error('只有已结束的单次来源可以重新执行');
-        setInput({ ...editableInput(job.input), ...acquisitionOnly });
+        setInput({ ...editableInput(job.input), ...acquisitionOnly, hunter_grades: [] });
         setTargetCount(job.target);
         setRunMode('now');
         setEditError('');
@@ -419,9 +422,11 @@ export function Automation() {
   const sourceError = !localDemo
     ? !config.sources.length
       ? '至少选择一种获客来源'
-      : config.sources.some((s) => s !== 'web')
-        ? '所选来源暂不可执行。取消选中其他来源后可运行官网获客。'
-        : ''
+      : config.sources.some((s) => s === 'fair' || s === 'directory')
+        ? '展会和行业名录暂不可加入任务。取消勾选后可运行官网获客。'
+        : !config.sources.includes('web')
+          ? '海关提单可在上方查询。提交自动获客任务请勾选官网。'
+          : ''
     : config.sources.includes('customs') && !customsConnected
       ? '请先配置海关数据并测试连接'
       : !config.sources.length
@@ -692,6 +697,9 @@ export function Automation() {
               ? '符合条件的未首发客户自动发送；无可用商务邮箱跳过本次'
               : '仅收录客户和研究资料'}
           </small>
+          {!!input.hunter_grades?.length && (
+            <small>自动补查联系人 · {input.hunter_grades.join('、')} 级</small>
+          )}
           {input.auto_first_touch && input.auto_follow_up && (
             <small>首封未回复时按邮件中心的跟进序列执行</small>
           )}
@@ -699,7 +707,15 @@ export function Automation() {
       </div>
       <div className="acq-summary-block">
         <h3>获客来源</h3>
-        <p>{config.sources.map((s) => labels[s]).join('、') || '尚未选择'}</p>
+        <p>
+          {config.sources
+            .filter((s) => localDemo || s === 'web')
+            .map((s) => labels[s])
+            .join('、') || '尚未选择'}
+        </p>
+        {!localDemo && config.sources.includes('customs') && config.sources.includes('web') && (
+          <small>提单查询结果在「海关查询」中查看。</small>
+        )}
         {sourceError && <small>{sourceError}</small>}
       </div>
       <button
@@ -863,6 +879,8 @@ export function Automation() {
                       },
                     }}
                     country={input.country}
+                    countries={marketCountries}
+                    customsSettingsOpen={customsSettingsOpen}
                     products={productFilters}
                     pending={(s, b) => setUnconfirmed((v) => ({ ...v, [s]: b }))}
                   />
@@ -1269,9 +1287,71 @@ export function Automation() {
                       <span className="acq-step-number">03</span>
                       <div>
                         <h2>获客后处理</h2>
-                        <p>明确本次是否会自动向客户发送邮件</p>
+                        <p>配置联系人补查和首封邮件</p>
                       </div>
                     </header>
+                    <label className="acq-hunter-switch">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(input.hunter_grades?.length)}
+                        disabled={
+                          localDemo ||
+                          (!status?.contactLookupConfigured && !input.hunter_grades?.length)
+                        }
+                        onChange={(event) =>
+                          patch({ hunter_grades: event.target.checked ? ['A'] : [] })
+                        }
+                      />
+                      自动补查联系人
+                    </label>
+                    {!status?.contactLookupConfigured && !localDemo && (
+                      <p className="acq-preference-help">
+                        请先在{' '}
+                        <Link to="/settings?tab=contact-lookup" target="_blank" rel="noreferrer">
+                          API 连接
+                        </Link>{' '}
+                        配置联系人查询服务。
+                        <button
+                          type="button"
+                          className="acq-text-button"
+                          onClick={() => setRevision((n) => n + 1)}
+                        >
+                          重新检查连接
+                        </button>
+                      </p>
+                    )}
+                    {!!input.hunter_grades?.length && (
+                      <fieldset className="acq-hunter-grades">
+                        <legend>适用评级</legend>
+                        {hunterGrades.map((grade) => (
+                          <label key={grade}>
+                            <input
+                              type="checkbox"
+                              checked={input.hunter_grades?.includes(grade)}
+                              disabled={
+                                input.hunter_grades?.length === 1 &&
+                                input.hunter_grades.includes(grade)
+                              }
+                              onChange={(event) => {
+                                const current = input.hunter_grades || [];
+                                const selected = event.target.checked
+                                  ? [...current, grade]
+                                  : current.filter((value) => value !== grade);
+                                patch({
+                                  hunter_grades: hunterGrades.filter((value) =>
+                                    selected.includes(value),
+                                  ),
+                                });
+                              }}
+                            />{' '}
+                            {grade} 级
+                          </label>
+                        ))}
+                        <p className="acq-preference-help">
+                          仅补查本轮新入库的客户。已有采购负责人及其商务邮箱时跳过，结果需人工确认。
+                        </p>
+                      </fieldset>
+                    )}
                     <div className="acq-followup-options" role="radiogroup" aria-label="获客后处理">
                       <label className={!input.auto_first_touch ? 'selected' : ''}>
                         <input

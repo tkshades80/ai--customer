@@ -13,9 +13,6 @@ const names = (value) =>
     .map((item) => item.trim())
     .filter(Boolean);
 const validKey = (value) => typeof value === 'string' && Buffer.byteLength(value.trim()) >= 32;
-const normalize = (address) => (typeof address === 'string' ? address.trim().toLowerCase() : '');
-const validAddress = (address) =>
-  /^[a-z0-9.!#$%&'*+/=?^_{|}~-]{1,64}@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(address);
 
 function publicHost(value) {
   const host = value.replace(/^\[|\]$/gu, '');
@@ -69,12 +66,6 @@ export function mailTrackingAdmin(env, request) {
   if (!admins.includes(actor))
     throw mailTrackingError(403, '只有工作区管理员可以配置和发送回流验证邮件');
   return actor;
-}
-
-export function mailTrackingAllowlist(env) {
-  return [
-    ...new Set(names(env.EMAIL_TRACKING_TEST_RECIPIENTS).map(normalize).filter(validAddress)),
-  ];
 }
 
 export class MailTrackingSettings {

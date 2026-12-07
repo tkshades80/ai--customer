@@ -49,6 +49,7 @@ async function verify(viewport) {
     });
   const material = async () => {
     await button('预览 supplier-S-v1').click({ timeout: 65_000 });
+    await button('报价审核').click();
     await page.getByRole('region', { name: '供应商报价区域' }).waitFor();
   };
   const original = page.getByRole('region', { name: '工作表原文' });
@@ -171,6 +172,7 @@ async function verify(viewport) {
     assert.equal(fixture.modelCalls.length, 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.reload();
+    await button('报价审核').click();
     await standard.getByText('已审核 · 验收员', { exact: true }).waitFor();
     assert.equal(await amount.inputValue(), '2.80');
     await button('返回素材库').click();

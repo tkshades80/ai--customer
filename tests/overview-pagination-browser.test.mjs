@@ -173,3 +173,139 @@ test(
     );
   },
 );
+
+test(
+  '从桌面和移动导航打开总览、获客任务及搜索连接',
+  {
+    skip: !executablePath,
+    timeout: 90000,
+  },
+  async () => {
+    const env = { TAVILY_API_KEY: 'fixture-first-api-key', DEEPSEEK_API_KEY: 'fixture-model' };
+    await withApp({ env, fetchImpl: assert.fail }, async (root) => {
+      const vite = await createServer({
+        mode: 'test',
+        server: { host: '127.0.0.1', port: 0, proxy: { '/api': root } },
+        logLevel: 'silent',
+      });
+      try {
+        await vite.listen();
+        env.VITE_PORT = new URL(vite.resolvedUrls.local[0]).port;
+        const browser = await chromium.launch({ executablePath });
+        try {
+          for (const width of [1440, 390]) {
+            const page = await browser.newPage({ viewport: { width, height: 900 } });
+            const navigation = page.getByRole('navigation', { name: '主导航' });
+            const open = async (name) => {
+              if (!(await navigation.isVisible()))
+                await page.getByRole('button', { name: '展开导航' }).click();
+              await navigation.getByRole('link', { name, exact: true }).click();
+            };
+            await page.goto(vite.resolvedUrls.local[0]);
+            await page.getByRole('heading', { name: '待处理客户回复' }).waitFor();
+            await page.getByRole('heading', { name: '近期获客执行' }).waitFor();
+            await page.getByRole('heading', { name: '获客入库趋势' }).waitFor();
+            assert.equal(await page.getByText('暂无未处理积极回复').isVisible(), true);
+            const disclosure = page.locator('summary').filter({ hasText: '自动追信队列' });
+            assert.equal(await page.getByText('逾期待跟进').isVisible(), false);
+            await disclosure.click();
+            assert.equal(await page.getByText('逾期待跟进').isVisible(), true);
+            assert.equal(
+              await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+              true,
+            );
+            await open('获客任务');
+            const markets = page.getByRole('group', { name: '目标国家' });
+            await markets.locator('summary').click();
+            assert.equal(
+              await markets.getByRole('checkbox', { name: /China|Hong Kong|Taiwan/ }).count(),
+              0,
+            );
+            const group = markets.getByRole('button', { name: '亚洲', exact: true });
+            await group.click();
+            assert.equal(await markets.getByRole('checkbox', { name: /Japan/ }).isChecked(), true);
+            assert.equal(
+              await markets.getByRole('checkbox', { name: /Singapore/ }).isChecked(),
+              true,
+            );
+            await open('API 连接');
+            const key = (number) =>
+              page.getByLabel('搜索连接 ' + number + ' API Key', { exact: true });
+            const firstKey = key(1);
+            await firstKey.waitFor();
+            const originalMask = await firstKey.inputValue();
+            assert.match(originalMask, /\*{8}/);
+            assert.equal(await firstKey.getAttribute('readonly'), '');
+            const provider = await page
+              .getByLabel('搜索连接 1 服务', { exact: true })
+              .boundingBox();
+            const url = await page
+              .getByLabel('搜索连接 1 API 基础地址', { exact: true })
+              .boundingBox();
+            assert.ok(provider && url);
+            if (width === 1440) {
+              assert.equal(provider.y, url.y);
+              assert.ok(url.x > provider.x);
+            } else {
+              assert.equal(provider.x, url.x);
+              assert.ok(url.y > provider.y);
+            }
+            await page.getByRole('button', { name: '添加搜索连接' }).click();
+            const keys = page.locator('input').and(page.getByLabel(/搜索连接 \d+ API Key/));
+            const newKey = 'fixture-backup-' + width;
+            await page.getByLabel('搜索连接 2 服务', { exact: true }).selectOption('deepseek');
+            await key(2).fill(newKey);
+            await page.getByRole('button', { name: '上移搜索连接 2', exact: true }).click();
+            assert.equal(await firstKey.inputValue(), newKey);
+            assert.equal(await key(2).inputValue(), originalMask);
+            await page
+              .getByRole('button', { name: '修改 搜索连接 2 API Key', exact: true })
+              .click();
+            await key(2).fill('cancel-this-secret');
+            await page
+              .getByRole('button', { name: '取消修改 搜索连接 2 API Key', exact: true })
+              .click();
+            assert.equal(await key(2).inputValue(), originalMask);
+            const saveResponse = () =>
+              page.waitForResponse(
+                (r) => r.request().method() === 'PUT' && r.url().endsWith('/api/v1/connections'),
+              );
+            const save = saveResponse();
+            await page.getByRole('button', { name: '保存全部修改' }).click();
+            const response = await save;
+            const saved = await response.json();
+            assert.equal(
+              response.ok(),
+              true,
+              JSON.stringify({ status: response.status(), error: saved.error }),
+            );
+            assert.deepEqual(
+              saved.webSearchConnections.map(({ provider }) => provider),
+              ['deepseek', 'tavily'],
+            );
+            assert.ok(!JSON.stringify(saved).includes(newKey));
+            await page.reload();
+            await page.getByRole('button', { name: '添加搜索连接' }).waitFor();
+            assert.equal(await keys.count(), saved.webSearchConnections.length);
+            assert.equal(await key(2).inputValue(), originalMask);
+            assert.equal(
+              await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+              true,
+            );
+            await page.getByRole('button', { name: '移除搜索连接 1', exact: true }).click();
+            const remove = saveResponse();
+            await page.getByRole('button', { name: '保存全部修改' }).click();
+            assert.deepEqual((await (await remove).json()).webSearchConnections, [
+              saved.webSearchConnections[1],
+            ]);
+            await page.close();
+          }
+        } finally {
+          await browser.close();
+        }
+      } finally {
+        await vite.close();
+      }
+    });
+  },
+);

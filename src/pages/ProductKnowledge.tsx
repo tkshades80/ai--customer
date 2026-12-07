@@ -27,7 +27,6 @@ import {
 import { MaterialParseMode } from '../components/MaterialParseMode';
 import { MaterialDocument } from '../components/MaterialDetail';
 import { MaterialSearchTest } from '../components/MaterialSearchTest';
-import { documentLimitMiB, videoLimitMiB } from '../domain/material-upload.mjs';
 import {
   type ParseMode,
   acceptMaterials,
@@ -759,10 +758,6 @@ export function ProductKnowledgePage() {
               <dl>
                 <dt>处理方式</dt>
                 <dd>型号参数 / 通用片段 / 原件直发</dd>
-                <dt>文档 / 图片</dt>
-                <dd>{documentLimitMiB} MiB / 份</dd>
-                <dt>视频</dt>
-                <dd>{videoLimitMiB} MiB / 份</dd>
               </dl>
             </div>
             <div className="kb-side-section">
@@ -862,10 +857,7 @@ export function ProductKnowledgePage() {
                 ref={picker}
                 onChange={(e) => void upload(Array.from(e.target.files || []))}
               />
-              <p>
-                文档和图片每份最多 {documentLimitMiB} MiB，视频 {videoLimitMiB} MiB。MP4 自动保存为
-                原片，可在素材详情播放和设置外发许可。
-              </p>
+              <p>MP4 自动保存为原片，可在素材详情播放和设置外发许可。</p>
             </dialog>
           )}
         </section>

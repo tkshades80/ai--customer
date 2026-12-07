@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiConnections, maskConnectionSecret } from '../server/api-connections.mjs';
@@ -132,4 +135,51 @@ test('HTTP 读取与保存均只返回脱敏值，不请求外部平台', async 
       assert.equal(externalCalls, 0);
     },
   );
+});
+
+test('搜索连接可重新排序并保留各自密钥，地址或服务变更必须重新填写密钥', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'search-connections-'));
+  const path = join(folder, 'api-connections.json');
+  const deepseekKey = 'distinct-search-private-value-4567';
+  try {
+    const connections = new ApiConnections({ env, path });
+    const [legacy] = connections.view().webSearchConnections;
+    assert.deepEqual(legacy, {
+      id: 'legacy',
+      provider: 'tavily',
+      baseUrl: 'https://api.tavily.com',
+      maskedValue: 'tvly********1234',
+    });
+    const [tavily, deepseek] = connections.update({
+      values: {},
+      webSearchConnections: [legacy, { provider: 'deepseek', apiKey: deepseekKey }],
+    }).webSearchConnections;
+    const ordered = connections.update({ values: {}, webSearchConnections: [deepseek, tavily] });
+    assert.equal(ordered.webSearchProvider, 'deepseek');
+    for (const bad of [
+      [{ ...deepseek, baseUrl: 'https://other.example.org' }, tavily],
+      [{ ...deepseek, provider: 'tavily', baseUrl: '' }, tavily],
+      [{ ...deepseek, apiKey: deepseek.maskedValue }, tavily],
+      [{ provider: 'http', apiKey: 'missing-base-url' }],
+      [tavily, { provider: 'tavily', apiKey: env.TAVILY_API_KEY }],
+    ])
+      assert.throws(() => connections.update({ values: {}, webSearchConnections: bad }), {
+        status: 400,
+      });
+    const restored = new ApiConnections({ env, path });
+    const view = restored.view();
+    assert.deepEqual(view.webSearchConnections, [deepseek, tavily]);
+    assert.ok(!JSON.stringify(view).includes(deepseekKey));
+    assert.ok(!JSON.stringify(view).includes(env.TAVILY_API_KEY));
+    const saved = JSON.parse(restored.environment().WEB_SEARCH_CONNECTIONS);
+    assert.deepEqual(
+      saved.map((row) => row.apiKey),
+      [deepseekKey, env.TAVILY_API_KEY],
+    );
+    assert.equal(restored.environment().DEEPSEEK_API_KEY, env.DEEPSEEK_API_KEY);
+    assert.equal(restored.update({ values: {}, webSearchConnections: [] }).ready, false);
+    assert.deepEqual(new ApiConnections({ env, path }).view().webSearchConnections, []);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });

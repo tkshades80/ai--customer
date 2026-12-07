@@ -118,7 +118,7 @@ export function UploadedQuote({
             }}
           />
         </label>
-        {!region && (
+        {!region && sheets.length > 1 && (
           <select
             aria-label="选择报价表"
             value={sheet}
@@ -272,6 +272,7 @@ export function UploadedQuote({
                         .filter(
                           (c) =>
                             effective(c) &&
+                            c.ref !== amount?.ref &&
                             !['参考价格', '单位', '币种', '来源'].includes(c.field) &&
                             !(c.field === '适用条件' && effective(c) === terms.join('\n')),
                         )
