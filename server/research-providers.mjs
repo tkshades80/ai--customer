@@ -274,7 +274,7 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
                 },
               },
       },
-      async research({ messages, schema }, { requestId } = {}) {
+      async research({ messages, schema, schemaName = 'company_research' }, { requestId } = {}) {
         requireConfigured(config.model, '研究模型');
         const deepseek = config.model.provider === 'deepseek';
         const body = deepseek
@@ -286,7 +286,7 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
               temperature: 0,
               store: false,
               text: {
-                format: { type: 'json_schema', name: 'company_research', strict: true, schema },
+                format: { type: 'json_schema', name: schemaName, strict: true, schema },
               },
             }
           : {
@@ -296,7 +296,7 @@ export function createResearchProviders({ env = {}, fetchImpl = fetch, onRespons
               temperature: 0,
               response_format: {
                 type: 'json_schema',
-                json_schema: { name: 'company_research', strict: true, schema },
+                json_schema: { name: schemaName, strict: true, schema },
               },
             };
         return call(

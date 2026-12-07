@@ -34,6 +34,8 @@ export interface AcquisitionDiscoverySource {
   job_id: string;
   discovered_at: string;
 }
+export type AcquisitionRewriteReason = 'market_fit' | 'duplicates' | 'productive' | 'low_yield';
+
 export interface SearchMetric {
   outcome?: {
     settled: boolean;
@@ -62,6 +64,7 @@ export interface SearchMetric {
   country: string;
   language?: string;
   product?: string;
+  iteration?: { round: number; reason: AcquisitionRewriteReason };
   batch?: number;
   status: string;
   error?: string;
@@ -153,6 +156,16 @@ export interface AcquisitionCurrentProgress {
   web_usage?: { web_extract_calls: number; web_extract_credits?: number };
 }
 export interface AcquisitionJob {
+  searchQueryGenerations?: {
+    country: string;
+    round: number;
+    reason?: AcquisitionRewriteReason;
+    queryCount: number;
+    requests?: AcquisitionPaidRequest[];
+    usage?: ResearchUsage;
+    pending?: boolean;
+    generating?: boolean;
+  }[];
   reason?: string;
   pendingPayment?: boolean;
   pendingCandidates?: {

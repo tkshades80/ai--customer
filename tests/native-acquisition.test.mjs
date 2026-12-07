@@ -2390,6 +2390,9 @@ test('续跑引用超出缓存期限的损坏身份快照时暂停原操作', as
     env,
     fetchImpl: async (url, request) => {
       if (url === 'https://api.deepseek.com/responses') {
+        const body = JSON.parse(request.body);
+        if (body.text.format.name === 'acquisition_search_queries')
+          return fixtureResearchReply(body, { queries: [] });
         modelEntered.resolve();
         await releaseModel.promise;
       }
@@ -2449,6 +2452,8 @@ async function withWebsiteCustodyJob(candidates, pages, target, verify) {
     if (url === 'https://api.tavily.com/extract') return json({ results: [] });
     if (url === 'https://api.deepseek.com/responses') {
       const request = JSON.parse(options.body);
+      if (request.text.format.name === 'acquisition_search_queries')
+        return fixtureResearchReply(request, { queries: [] });
       const { pages, sources } = fixtureResearchInput(request);
       const source = pages?.find(({ source_url }) => candidates.has(source_url))?.source_url;
       const extraction = () => {
@@ -5856,6 +5861,8 @@ test('供应商档案发现后保留待核实，只有独立官网写入主库',
       return json({ results: [...sites].map(([url, [title]]) => ({ url, title })) });
     if (url !== 'https://api.deepseek.com/responses') assert.fail('Unexpected external request');
     const request = JSON.parse(options.body);
+    if (request.text.format.name === 'acquisition_search_queries')
+      return fixtureResearchReply(request, { queries: [] });
     const payload = fixtureResearchInput(request);
     const source =
       payload.pages?.find(({ source_url }) => sites.has(source_url))?.source_url ||

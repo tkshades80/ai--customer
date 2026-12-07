@@ -339,3 +339,26 @@ test('正常入口优先派发同市场近 50 天有效词，并隔离旧词、�
     }
   }
 });
+
+test('生成的经营角色与地区必须来自当前任务和市场允许范围', () => {
+  const target = validateTarget({
+    country: 'Japan',
+    product_scope: 'all',
+    customer_types: ['wholesaler'],
+  });
+  const main = { ...proposals.Japan, role_type: 'wholesaler', region: 'Aomori' };
+  const queries = validatedSearchQueries(
+    target,
+    {
+      queries: [
+        main,
+        { ...main, role_type: 'retailer', region: null },
+        { ...main, region: 'California' },
+      ],
+    },
+    { languages: ['ja'], regions: ['Aomori'], limit: 5 },
+  );
+  assert.equal(queries.length, 1);
+  assert.match(queries[0].query, /日本 Aomori$/u);
+  assert.equal(queries[0].searchRegion, 'Aomori');
+});

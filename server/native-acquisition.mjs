@@ -10,6 +10,7 @@ import {
 import { isSocialSearch } from './search-plan.mjs';
 import {
   marketSearchLanguages,
+  rewriteRegions,
   searchQueryRequest,
   validatedSearchQueries,
 } from './search-query-generation.mjs';
@@ -832,13 +833,20 @@ export class NativeAcquisition {
       ceiling - (this.store.resourceUsage(jobId).modelCalls || 0) <= 2
     )
       return { queries: reusable };
+    const regions = existing ? existing.input.regions : rewriteRegions(target, feedback);
     const request =
       existing?.input.request ||
-      searchQueryRequest(target, { languages, limit, feedback, history });
+      searchQueryRequest(target, { languages, limit, feedback, history, regions });
     const op =
       existing ||
-      this.store.begin(operationId, { generation: conditions, languages, limit, request, reusable })
-        .operation;
+      this.store.begin(operationId, {
+        generation: conditions,
+        languages,
+        limit,
+        request,
+        reusable,
+        regions,
+      }).operation;
     if (resourceBudget) op.resourceBudget = resourceBudget;
     op.stage = 'search_query_generation';
     op.research_usage ||= { model_calls: 0, cache_hits: 0, input_chars: 0 };
@@ -895,6 +903,7 @@ export class NativeAcquisition {
         queries = validatedSearchQueries(target, readResearchJson(response), {
           languages,
           limit: op.input.limit,
+          regions,
         });
       } catch {
         // An incomplete or invalid model answer falls back to the existing plan.

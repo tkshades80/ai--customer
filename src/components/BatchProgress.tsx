@@ -225,6 +225,7 @@ const acquisitionStages: Record<string, string> = {
   assessment: '保存并核对评估',
 };
 const paidKinds: Record<string, string> = {
+  model_search_queries: '搜索词生成与改写',
   web_search: '网页搜索',
   model_social_post: '核实原帖产品介绍',
   web_extract: '外部提取',
@@ -304,6 +305,13 @@ const requestErrors: Record<string, string> = {
   transport_unknown: '网络错误原因未知',
   response_unknown: '应答未知',
 };
+const rewriteReason = {
+  market_fit: '收窄业务词',
+  duplicates: '探索未收录的企业',
+  productive: '延伸有效词',
+  low_yield: '探索新组合',
+};
+
 function PaidRequests({ requests }: { requests?: AcquisitionPaidRequest[] }) {
   if (!requests?.length) return null;
   return (
@@ -1413,6 +1421,43 @@ function BatchProgressDetail({
           {(page) => <DetailRows rows={page} jobId={job.id} onResolved={refreshReview} />}
         </BatchDetailSection>
       )}
+      {!!job.searchQueryGenerations?.length && (
+        <BatchDetailSection
+          title={`搜索词生成与改写（${job.searchQueryGenerations.length} 次）`}
+          items={job.searchQueryGenerations}
+          pageSize={20}
+        >
+          {(page) => (
+            <ul>
+              {page.map(
+                ({ country, round, reason, queryCount, requests, usage, pending, generating }) => (
+                  <li key={country + ':' + round}>
+                    {country} · {round ? `第 ${round} 轮改词` : '生成首批搜索词'}
+                    {reason && <> · {rewriteReason[reason]}</>}
+                    {' · '}
+                    {generating
+                      ? '正在生成'
+                      : pending
+                        ? '应答待核对，沿用现有搜索词'
+                        : queryCount
+                          ? `${queryCount} 条可用`
+                          : '沿用现有搜索词'}
+                    {!!usage?.model_calls && (
+                      <small>
+                        {' '}
+                        模型请求 {usage.model_calls} · 输入 token{' '}
+                        {recordedCount(usage.input_tokens)} · 输出 token{' '}
+                        {recordedCount(usage.output_tokens)}
+                      </small>
+                    )}
+                    <PaidRequests requests={requests} />
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+        </BatchDetailSection>
+      )}
       {searchStats.length > 0 && (
         <BatchDetailSection
           title={`查看实际搜索词与产出（${searchStats.length} 次）`}
@@ -1451,6 +1496,12 @@ function BatchProgressDetail({
                             {metric.batch && <> · 第 {metric.batch} 批</>}
                             {metric.error ? ` · ${metric.error}` : ''}
                           </small>
+                          {metric.iteration && (
+                            <small>
+                              自动试跑第 {metric.iteration.round} 轮 ·{' '}
+                              {rewriteReason[metric.iteration.reason]}
+                            </small>
+                          )}
                           <PaidRequests requests={metric.paid_requests} />
                         </td>
                         <td>

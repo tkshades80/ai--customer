@@ -13,6 +13,13 @@ import {
 } from './search-plan.mjs';
 import { recordsBusinessMismatch, searchOutcomes } from './search-outcomes.mjs';
 import { queryHistoryWindow, recentSearchHistory } from './search-query-history.mjs';
+import {
+  assessSearchIteration,
+  canDispatchTrial,
+  rewriteQueryLimit,
+  trialCandidates,
+  websiteSearchesForMarket,
+} from './search-query-iteration.mjs';
 import { exclusionConditionsKey } from './exclusion-conditions.mjs';
 import { countryTarget, validateCountryScope } from './search-target.mjs';
 import {
@@ -835,6 +842,54 @@ export class BatchJobs {
       ...recentSearchHistory(previous, input, now),
     });
   }
+  rewriteSearchQueries(job, input, rewrite) {
+    return this.generateSearchQueries(input, {
+      operationId:
+        job.id + ':search-query-rewrite:' + countryFor(input.country).code + ':' + rewrite.round,
+      jobId: job.id,
+      resourceBudget: resourceBudget(job),
+      feedback: rewrite.feedback,
+      limit: rewriteQueryLimit,
+    });
+  }
+  async assessMarketRewrite(job, input, checkpoint) {
+    const generation = job.queryGeneration?.[input.country];
+    if (!generation?.initial || job.pendingSearch || job.nextKeyword || !this.generateSearchQueries)
+      return false;
+    const searches = websiteSearchesForMarket(job, input.country);
+    const rewrites = generation.rewrites || [];
+    const activeRewrite = rewrites.at(-1);
+    if (activeRewrite && !activeRewrite.result) {
+      const result = await this.rewriteSearchQueries(job, input, activeRewrite);
+      if (!result?.deferred) activeRewrite.result = result || { queries: [] };
+      checkpoint(job);
+      return true;
+    }
+    const assessment = assessSearchIteration(job, input, searches, generation.evaluatedThrough);
+    if (!assessment) return false;
+    generation.evaluatedThrough = assessment.through;
+    if (!assessment.reason || activeRewrite?.result?.pending) return false;
+    generation.rewrites = [
+      ...rewrites,
+      {
+        round: rewrites.length + 1,
+        afterSearch: searches.length,
+        reason: assessment.reason,
+        feedback: assessment.feedback,
+      },
+    ];
+    checkpoint(job);
+    return true;
+  }
+  selectTrialSearch(job, input, unusedSearch) {
+    const rewrites = job.queryGeneration?.[input.country]?.rewrites;
+    if (
+      !rewrites?.length ||
+      !canDispatchTrial(websiteSearchesForMarket(job, input.country), rewrites[0])
+    )
+      return;
+    return rewrites.slice().reverse().flatMap(trialCandidates).find(unusedSearch);
+  }
   rememberMarket(job, input) {
     const planKey =
       job.queryPlan?.length &&
@@ -1040,7 +1095,10 @@ export class BatchJobs {
   hasPendingPayment(job) {
     return Boolean(
       job.pendingCandidates?.length ||
-        Object.values(job.queryGeneration || {}).some(({ initial }) => initial?.pending) ||
+        Object.values(job.queryGeneration || {}).some(
+          ({ initial, rewrites }) =>
+            initial?.pending || rewrites?.some(({ result }) => result?.pending),
+        ) ||
         job.searchStats?.some((metric) => metric.pendingQuery) ||
         [...(job.searchStats || []), ...job.rows].some((item) =>
           item.paid_requests?.some((r) => ['unknown', 'pending'].includes(r.status)),
@@ -1063,8 +1121,12 @@ export class BatchJobs {
                 .map((row) => row.operation_id),
               ...(job.pendingCandidates || []).map((candidate) => candidate.item.operation_id),
               ...Object.values(job.queryGeneration || {})
-                .filter(({ initial }) => initial?.pending)
-                .map(({ initial }) => initial.operationId),
+                .flatMap(({ initial, rewrites }) => [
+                  initial,
+                  ...(rewrites || []).map(({ result }) => result),
+                ])
+                .filter((result) => result?.pending)
+                .map(({ operationId }) => operationId),
             ]),
       ].filter(Boolean),
     );
@@ -1077,15 +1139,19 @@ export class BatchJobs {
     }
     if (!confirmed.size) throw fail(409, '供应商尚未确认原请求，未重新派发');
     const current = this.get(job.id);
-    for (const generation of Object.values(current.queryGeneration || {})) {
-      const progress = confirmed.get(generation.initial?.operationId);
-      if (!progress) continue;
-      const { input } = this.marketProgress(current);
-      const result =
-        this.generateSearchQueries && !this.isMaintaining()
-          ? await this.initialSearchQueries(current, input)
-          : null;
-      if (result && !result.deferred) generation.initial = result;
+    if (this.generateSearchQueries && !this.isMaintaining()) {
+      for (const [country, generation] of Object.entries(current.queryGeneration || {})) {
+        const input = countryTarget(current.input, country);
+        if (confirmed.has(generation.initial?.operationId)) {
+          const result = await this.initialSearchQueries(current, input);
+          if (result && !result.deferred) generation.initial = result;
+        }
+        for (const rewrite of generation.rewrites || []) {
+          if (!confirmed.has(rewrite.result?.operationId)) continue;
+          const result = await this.rewriteSearchQueries(current, input, rewrite);
+          if (result && !result.deferred) rewrite.result = result;
+        }
+      }
     }
     for (const metric of current.searchStats) {
       const progress = confirmed.get(metric.discoveryRequestId);
@@ -1135,12 +1201,17 @@ export class BatchJobs {
   async reconcile(job) {
     const { input } = this.marketProgress(job);
     const generation = job.queryGeneration?.[input.country];
-    if (generation?.initial?.pending && this.generateSearchQueries && !this.isMaintaining()) {
-      const result = await this.initialSearchQueries(job, input);
-      if (result && !result.deferred) {
-        generation.initial = result;
-        this.save(job);
+    if (generation && this.generateSearchQueries && !this.isMaintaining()) {
+      if (generation.initial?.pending) {
+        const result = await this.initialSearchQueries(job, input);
+        if (result && !result.deferred) generation.initial = result;
       }
+      for (const rewrite of generation.rewrites || []) {
+        if (!rewrite.result?.pending) continue;
+        const result = await this.rewriteSearchQueries(job, input, rewrite);
+        if (result && !result.deferred) rewrite.result = result;
+      }
+      this.save(job);
     }
     if (
       job.status === 'partial' &&
@@ -1847,6 +1918,7 @@ export class BatchJobs {
             checkpoint(j);
             continue;
           }
+          if (await this.assessMarketRewrite(j, input, checkpoint)) continue;
           const plan = j.queryPlan || searchPlan(input);
           j.searchSignatures ||= [];
           const unusedSearch = (candidate) => {
@@ -1869,8 +1941,10 @@ export class BatchJobs {
           let search =
             j.pendingSearch ||
             j.nextKeyword ||
+            this.selectTrialSearch(j, input, unusedSearch) ||
             unusedSearch(
-              market && j.searchStats.at(-1)?.country !== market.country
+              (market && j.searchStats.at(-1)?.country !== market.country) ||
+                j.searchStats.at(-1)?.iteration
                 ? undefined
                 : regionalSearchAfter(market ? { ...j, input } : j),
             ) ||
@@ -1923,6 +1997,7 @@ export class BatchJobs {
                 ...(batch ? { batch: j.batch.number, language: search.language || 'en' } : {}),
                 ...(search.searchRegion ? { searchRegion: search.searchRegion } : {}),
                 ...(search.product ? { product: search.product } : {}),
+                ...(search.iteration ? { iteration: search.iteration } : {}),
                 source_kind: search.source_kind || 'web',
                 family: search.family,
                 ...(search.dispatchEvidence ? { dispatchEvidence: search.dispatchEvidence } : {}),
@@ -2247,6 +2322,26 @@ export class BatchJobs {
       languages: [...new Set(job.searchStats.map(({ language }) => language).filter(Boolean))],
     };
     const outcomes = !summary && job.searchStats?.length ? searchOutcomes(job) : undefined;
+    const searchQueryGenerations =
+      !summary &&
+      Object.entries(job.queryGeneration || {}).flatMap(([country, generation]) => {
+        const activity = ({ queries = [], requests, usage, pending } = {}) => ({
+          queryCount: queries.length,
+          requests,
+          usage,
+          pending,
+        });
+        return [
+          ...(generation.initial ? [{ country, round: 0, ...activity(generation.initial) }] : []),
+          ...(generation.rewrites || []).map(({ round, reason, result }) => ({
+            country,
+            round,
+            reason,
+            ...activity(result),
+            ...(result ? {} : { generating: true }),
+          })),
+        ];
+      });
     return {
       ...job,
       ...(summary
@@ -2254,7 +2349,6 @@ export class BatchJobs {
             summary: true,
             rows: [],
             queryPlan: undefined,
-            queryGeneration: undefined,
             searchStats: undefined,
             current: undefined,
             pendingSearch: undefined,
@@ -2268,6 +2362,8 @@ export class BatchJobs {
             })),
           }
         : {}),
+      queryGeneration: undefined,
+      ...(searchQueryGenerations?.length ? { searchQueryGenerations } : {}),
       pendingPayment: !summary && this.hasPendingPayment(job),
       pendingCandidates: summary
         ? undefined
