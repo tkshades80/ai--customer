@@ -1855,7 +1855,7 @@ test('追信重启恢复保留发送结果未知，不重复发送或自动执�
   }
 });
 
-test('追信共享发送窗口和每日额度，SMTP提交前暂停生效，记录故障不改写成功结果', async () => {
+test('追信遵守发送窗口，邮箱每日不限时仍可投递，SMTP提交前暂停生效', async () => {
   const h = await followUpHarness();
   try {
     h.state.clock += 72 * 3600000;
@@ -1867,9 +1867,6 @@ test('追信共享发送窗口和每日额度，SMTP提交前暂停生效，记�
     assert.equal(h.deliveries.length, 1);
     h.service.putCampaign({ ...h.service.campaign(h.campaign.id), sendWindow: null });
     h.boxes[0].dailyLimit = 0;
-    await h.service.tick();
-    assert.equal(h.deliveries.length, 1);
-    h.boxes[0].dailyLimit = 50;
     const send = h.service.mailboxes.send;
     h.service.mailboxes.send = async (id, message, options) => {
       h.service.putCampaign({ ...h.service.campaign(h.campaign.id), followUpPaused: true });

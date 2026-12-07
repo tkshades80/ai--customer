@@ -488,12 +488,12 @@ function MailboxEditor({
             <input
               name="dailyLimit"
               type="number"
-              min="1"
+              min="0"
               max="500"
               defaultValue={mailbox?.dailyLimit ?? 50}
               required
             />
-            <small>本系统的控制值。</small>
+            <small>填写 0 表示不限每日封数，发送间隔仍然生效。</small>
           </label>
           <label>
             发送间隔（秒）
@@ -2356,8 +2356,8 @@ export function OutreachCommunication({
                                 <div className="outreach-mailbox-numbers">
                                   <div>
                                     <strong>
-                                      {mailbox.dailyLimit}
-                                      <small>封</small>
+                                      {mailbox.dailyLimit === 0 ? '不限' : mailbox.dailyLimit}
+                                      {mailbox.dailyLimit !== 0 && <small>封</small>}
                                     </strong>
                                     <span>每日上限</span>
                                   </div>

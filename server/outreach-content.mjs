@@ -635,6 +635,7 @@ export function selectOutreachCandidates({
     const availableSenders = configuredSenders.filter(
       (mailbox) =>
         previewOnly ||
+        mailbox.dailyLimit === 0 ||
         (Number.isSafeInteger(mailbox.dailyLimit) && mailbox.dailyLimit > workload(mailbox)),
     );
     if (!availableSenders.length) {

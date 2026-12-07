@@ -868,6 +868,27 @@ test('A08 两个获客任务共享邮箱每日2封和30秒间隔，次日继续�
   }
 });
 
+test('邮箱切换为每日不限后，同日继续首次开发并保留发送间隔', async (t) => {
+  const h = await smtpHarness(t);
+  await h.mailboxes.save({ id: 'box', dailyLimit: 1, intervalSeconds: 30 });
+  const job = h.create({ auto_follow_up: true });
+  for (const id of ['one-before-limit', 'two-after-limit', 'three-after-limit']) {
+    await h.capture(job.id, buyer(id));
+  }
+  await h.pump(0);
+  assert.equal(h.state.sent.length, 1);
+  await h.pump(10);
+  assert.equal((await h.mailboxes.save({ id: 'box', dailyLimit: 0 })).dailyLimit, 0);
+  await h.pump(19);
+  assert.equal(h.state.sent.length, 1);
+  await h.pump(40);
+  assert.equal(h.state.sent.length, 2);
+  await h.pump(30);
+  assert.equal(h.state.sent.length, 3);
+  assert.equal(new Set(h.state.sent.map(({ to }) => to)).size, 3);
+  assert.equal(h.service.followUps.pending().length, 6);
+});
+
 test('A09 跨任务换档案和联系人仍属于同一企业，发送服务重启也不重发', async (t) => {
   const h = await smtpHarness(t);
   const first = h.create();

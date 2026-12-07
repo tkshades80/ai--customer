@@ -1863,6 +1863,7 @@ export class OutreachService {
           v.mailboxId === m.id && ['accepted', 'sending', 'unknown', 'failed'].includes(v.status),
       );
     if (
+      m.dailyLimit !== 0 &&
       history.filter((v) => day(v.sentAt || v.attemptedAt || v.createdAt) === day(this.now()))
         .length >= m.dailyLimit
     )
