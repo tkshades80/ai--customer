@@ -1881,7 +1881,11 @@ export class OutreachService {
   tick() {
     if (this.closed || this.isMaintaining()) return Promise.resolve();
     if (this.running) return this.running;
-    this.running = this.runTick()
+    // Completing a deletion can wake outreach again while pausing its acquisition source.
+    this.running = Promise.resolve()
+      .then(() => {
+        if (!this.closed && !this.isMaintaining()) return this.runTick();
+      })
       .catch(() => {})
       .finally(() => (this.running = null));
     return this.running;
