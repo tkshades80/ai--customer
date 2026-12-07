@@ -1008,7 +1008,9 @@ export function createApp({
           const input = validateInput({ ...(await readJson(request)), query_mode: 'auto' });
           const filters = provider.identityVersion ? readPlatformFilters(jobs().db) : undefined;
           const plan = (target) =>
-            provider.identityVersion ? unifiedSearchPlan(target, filters) : searchPlan(target);
+            provider.identityVersion
+              ? unifiedSearchPlan(target, filters, { adaptive: true })
+              : searchPlan(target);
           if (input.market_countries.length <= 1)
             return json(response, 200, { queries: plan(input) });
           const first = [],

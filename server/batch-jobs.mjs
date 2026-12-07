@@ -703,16 +703,19 @@ export class BatchJobs {
       disabledPostPlatforms.length || activeRules.length
         ? { disabledPostPlatforms, domainRules: activeRules }
         : undefined;
+    const adaptive = Boolean(
+      executionVersion &&
+        this.generateSearchQueries &&
+        (input.query_mode === 'auto' || !input.search_query),
+    );
     const startInput = countryTarget(input, input.country);
-    const queryPlan = executionVersion
-      ? unifiedSearchPlan(startInput, platformFilters)
-      : searchPlan(startInput);
-    const planKey = discoveryPlanKey(startInput, queryPlan, platformFilters, workflowVersion);
-    const progress = this.db
-      .prepare(
-        'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
-      )
-      .get(this.scope, this.provider, scheduleId || '', planKey);
+    const { queryPlan, planKey, progress } = this.discoveryPlan(startInput, {
+      adaptive,
+      executionVersion,
+      platformFilters,
+      scheduleId,
+      workflowVersion,
+    });
     const queue = progress ? JSON.parse(progress.queue) : [];
     const job = {
       id: randomUUID(),
@@ -729,11 +732,7 @@ export class BatchJobs {
         countryResults: countries.map((country) => ({ country, status: 'queued', count: 0 })),
       }),
       queryPlan,
-      ...(executionVersion &&
-      this.generateSearchQueries &&
-      (input.query_mode === 'auto' || !input.search_query)
-        ? { queryGeneration: {} }
-        : {}),
+      ...(adaptive ? { queryGeneration: {} } : {}),
       inserted: 0,
       countPolicy: 'broad-business-v1',
       admissionVersion: websiteAdmissionVersion,
@@ -776,17 +775,47 @@ export class BatchJobs {
     if (input.auto_first_touch) this.onOutreachChange();
     return job;
   }
+  discoveryPlan(
+    input,
+    { adaptive, executionVersion, platformFilters, scheduleId, workflowVersion },
+  ) {
+    const queryPlan = executionVersion
+      ? unifiedSearchPlan(input, platformFilters, { adaptive })
+      : searchPlan(input);
+    const planKey = discoveryPlanKey(input, queryPlan, platformFilters, workflowVersion);
+    const progressForPlan = this.db.prepare(
+      'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
+    );
+    let progress = progressForPlan.get(this.scope, this.provider, scheduleId || '', planKey);
+    if (!progress && adaptive) {
+      const previousPlan = unifiedSearchPlan(input, platformFilters);
+      const previousKey = discoveryPlanKey(input, previousPlan, platformFilters, workflowVersion);
+      const previous = progressForPlan.get(
+        this.scope,
+        this.provider,
+        scheduleId || '',
+        previousKey,
+      );
+      if (previous && previousPlan.length) {
+        const nextIndex = previous.cursor % previousPlan.length;
+        const indices = new Map(queryPlan.map(({ query }, index) => [query, index]));
+        const next = previousPlan
+          .slice(nextIndex)
+          .concat(previousPlan.slice(0, nextIndex))
+          .find(({ query }) => indices.has(query));
+        progress = { ...previous, cursor: next ? indices.get(next.query) : 0 };
+      }
+    }
+    return { queryPlan, planKey, progress };
+  }
   startMarket(job, market) {
     const input = countryTarget(job.input, market.country);
-    const queryPlan = job.executionVersion
-      ? unifiedSearchPlan(input, job.platformFilters)
-      : searchPlan(input);
-    const planKey = discoveryPlanKey(input, queryPlan, job.platformFilters);
-    const progress = this.db
-      .prepare(
-        'SELECT cursor,queue FROM discovery_progress WHERE scope=? AND provider=? AND schedule_id=? AND plan_key=?',
-      )
-      .get(this.scope, this.provider, job.scheduleId || '', planKey);
+    const { queryPlan, planKey, progress } = this.discoveryPlan(input, {
+      adaptive: Boolean(job.queryGeneration),
+      executionVersion: job.executionVersion,
+      platformFilters: job.platformFilters,
+      scheduleId: job.scheduleId,
+    });
     const queue = progress ? JSON.parse(progress.queue) : [];
     market.status = 'running';
     delete job.nextKeyword;
@@ -922,11 +951,12 @@ export class BatchJobs {
         planKey,
         Math.max(
           0,
-          job.cursor -
-            ((job.nextKeyword || job.pendingSearch) &&
-            !(job.nextKeyword || job.pendingSearch).searchRegion
-              ? 1
-              : 0),
+          job.globalKeyword?.cursor ??
+            job.cursor -
+              ((job.nextKeyword || job.pendingSearch) &&
+              !(job.nextKeyword || job.pendingSearch).searchRegion
+                ? 1
+                : 0),
         ),
         JSON.stringify([
           ...deferred.map(({ operation_id, job_id, ...item }) => item),
@@ -1953,10 +1983,11 @@ export class BatchJobs {
             j.searchSignatures.push(signature);
             return candidate;
           };
+          const cursorBeforeSearch = j.cursor;
           let search =
             j.pendingSearch ||
             j.nextKeyword ||
-            j.globalKeyword ||
+            j.globalKeyword?.search ||
             this.selectTrialSearch(j, input, unusedSearch) ||
             unusedSearch(
               (market && j.searchStats.at(-1)?.country !== market.country) ||
@@ -1986,7 +2017,10 @@ export class BatchJobs {
             if (
               await this.prepareMarketQueries(j, target, (job) => {
                 // Save the selected market while its query generation uses the model.
-                job.globalKeyword = search;
+                job.globalKeyword ||= {
+                  search,
+                  cursor: j.cursor > cursorBeforeSearch ? j.cursor - 1 : j.cursor,
+                };
                 checkpoint(job);
               })
             )

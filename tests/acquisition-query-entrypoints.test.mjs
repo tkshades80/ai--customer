@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BatchJobs } from '../server/batch-jobs.mjs';
+import { isSocialSearch, unifiedSearchPlan } from '../server/search-plan.mjs';
+import { acquisitionCountryNames } from '../src/domain/country-catalog.ts';
 import { validateTarget } from '../server/search-target.mjs';
 import { buildSearchQuery } from '../src/domain/search-query.mjs';
 
@@ -141,4 +143,90 @@ test('全球轮次恢复时按每个市场核对已保存的模型请求', async
   );
   assert.equal(jobs.hasPendingPayment(jobs.get(job.id)), false);
   assert.equal(jobs.get(job.id).status, 'paused');
+});
+
+test('全球任务为每个现有市场保留首次评估与试跑机会', () => {
+  for (const product of [undefined, 'outdoor zip screens']) {
+    const input = product
+      ? validateTarget({
+          country: 'worldwide',
+          product,
+          product_scope: 'specific',
+          query_mode: 'auto',
+        })
+      : targetFor('worldwide');
+    const adaptive = unifiedSearchPlan(input, undefined, { adaptive: true });
+    assert.ok(adaptive.length <= 600);
+    assert.ok(adaptive.some(isSocialSearch));
+    for (const country of acquisitionCountryNames) {
+      const queries = adaptive.filter(
+        (entry) => entry.country === country && !isSocialSearch(entry),
+      );
+      assert.ok(queries.length >= 19, country);
+      if (product)
+        assert.ok(
+          queries.every(({ query }) => query.includes(product)),
+          country,
+        );
+    }
+  }
+  const norway = validateTarget({
+    country: 'Norway',
+    product: 'outdoor zip screens',
+    product_scope: 'specific',
+    customer_types: ['wholesaler'],
+    query_mode: 'auto',
+  });
+  const plan = unifiedSearchPlan(norway, undefined, { adaptive: true });
+  assert.ok(plan.filter((entry) => !isSocialSearch(entry)).length >= 19);
+});
+
+test('全球任务停止时尚未派发的市场在下轮仍可执行', async (t) => {
+  let active;
+  let stopAtGeneration = true;
+  const markets = [];
+  const jobs = new BatchJobs({
+    schedule: false,
+    identityVersion: 'registered-operator-v1',
+    generateSearchQueries: async (input) => {
+      markets.push(input.country);
+      if (stopAtGeneration) jobs.stop(active);
+      return { queries: [] };
+    },
+    discover: async () => {
+      jobs.stop(active);
+      return { candidates: [] };
+    },
+  });
+  t.after(() => jobs.close());
+  active = jobs.create(targetFor('worldwide'), 'stop-market-before-dispatch').id;
+  await jobs.work(active);
+  assert.equal(jobs.get(active).searches, 0);
+  stopAtGeneration = false;
+  active = jobs.create(targetFor('worldwide'), 'next-market-after-stop').id;
+  await jobs.work(active);
+  assert.deepEqual(markets, ['United States', 'United States']);
+  assert.equal(jobs.get(active).searchStats[0].country, 'United States');
+});
+
+test('新全球轮次承接升级前同范围的候选及下一条搜索', async (t) => {
+  const jobs = new BatchJobs({
+    schedule: false,
+    identityVersion: 'registered-operator-v1',
+    generateSearchQueries: async () => ({ queries: [] }),
+  });
+  t.after(() => jobs.close());
+  const input = targetFor('worldwide');
+  const legacy = jobs.create(input, 'old-global-cursor');
+  delete legacy.queryGeneration;
+  legacy.queryPlan = unifiedSearchPlan(input);
+  legacy.cursor = 2;
+  legacy.queue = [{ domain: 'carry.example', source_url: 'https://carry.example/' }];
+  legacy.status = 'stopping';
+  jobs.save(legacy);
+  await jobs.work(legacy.id);
+  const next = jobs.create(input, 'new-global-cursor');
+  assert.equal(next.carriedCandidates, 1);
+  assert.equal(next.queue[0].domain, 'carry.example');
+  assert.deepEqual(next.queryPlan[next.cursor], legacy.queryPlan[legacy.cursor]);
 });

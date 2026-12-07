@@ -20,6 +20,7 @@ export function recordsBusinessMismatch(research) {
 export function searchOutcomes(job) {
   const bySearch = new Map();
   for (const metric of job.searchStats || []) {
+    if (!metric.id) continue;
     const complete = metric.status === 'completed' && !responsePending(metric.paid_requests);
     bySearch.set(metric.id, {
       metric,

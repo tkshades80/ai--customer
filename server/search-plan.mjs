@@ -10,6 +10,7 @@ import { isAllProductScope, productTerms } from '../src/domain/acquisition-produ
 
 import { searchRegions } from './search-regions.mjs';
 import { enabledPostPlatforms } from './acquisition-platforms.mjs';
+import { rewriteSampleSize } from './search-query-iteration.mjs';
 
 export const unifiedExecutionVersion = 'unified-batches-v1';
 export const isSocialSearch = ({ source_kind } = {}) =>
@@ -33,7 +34,7 @@ const localizedWords = {
   nl: ['leverancier', 'rolgordijnen', 'gordijnen', 'zonwering', 'rolgordijn onderdelen'],
 };
 
-export function unifiedSearchPlan(input, platformFilters) {
+export function unifiedSearchPlan(input, platformFilters, { adaptive = false } = {}) {
   const plan = searchPlan(input).map((entry) => ({
     ...entry,
     language: input.query_mode !== 'auto' && entry.query === input.search_query ? 'und' : 'en',
@@ -104,10 +105,71 @@ export function unifiedSearchPlan(input, platformFilters) {
     if (socialQueries[i]) mixed.push(socialQueries[i]);
     if (interleaved[firstPass + i]) mixed.push(interleaved[firstPass + i]);
   }
-  return [...new Map(mixed.map((entry) => [entry.query, entry])).values()].slice(
-    0,
-    MAX_AUTO_SEARCH_QUERIES,
+  const unique = [...new Map(mixed.map((entry) => [entry.query, entry])).values()];
+  if (!adaptive) return unique.slice(0, MAX_AUTO_SEARCH_QUERIES);
+  return reserveWebsiteSearches(unique, territories);
+}
+
+const websiteSections = [
+  'catalogue',
+  'projects',
+  'stockists',
+  'about us',
+  'trade enquiries',
+  'product range',
+  'contact',
+  'showrooms',
+];
+
+function reserveWebsiteSearches(plan, territories) {
+  // A market needs the evaluation sample plus enough slots to dispatch its first trial.
+  const minimum = Math.min(
+    rewriteSampleSize + 3,
+    Math.floor(MAX_AUTO_SEARCH_QUERIES / territories.length),
   );
+  const websites = new Map(territories.map((country) => [country, []]));
+  const seen = new Set();
+  for (const entry of plan) {
+    seen.add(entry.query.normalize('NFKC').toLowerCase());
+    if (!isSocialSearch(entry) && entry.query.length <= 128)
+      websites.get(entry.country)?.push(entry);
+  }
+  const reserved = new Set();
+  const supplements = [];
+  for (const [country, entries] of websites) {
+    const selected = entries.slice(0, minimum);
+    const additions = [];
+    const regions = searchRegions.get(country);
+    const qualifiers = (regions || []).concat(websiteSections);
+    for (const entry of entries) {
+      for (const qualifier of qualifiers) {
+        if (selected.length >= minimum) break;
+        const query = entry.query + ' ' + qualifier;
+        const key = query.normalize('NFKC').toLowerCase();
+        if (query.length > 128 || seen.has(key)) continue;
+        seen.add(key);
+        const supplement = {
+          ...entry,
+          query,
+          ...(regions?.includes(qualifier) ? { searchRegion: qualifier } : {}),
+        };
+        selected.push(supplement);
+        additions.push(supplement);
+      }
+      if (selected.length >= minimum) break;
+    }
+    for (const entry of selected) reserved.add(entry);
+    supplements.push(additions);
+  }
+  // Keep the original country order, including for the added website opportunities.
+  const extraRows = [];
+  for (let index = 0; index < minimum; index++) {
+    for (const entries of supplements) {
+      if (entries[index]) extraRows.push(entries[index]);
+    }
+  }
+  let extra = MAX_AUTO_SEARCH_QUERIES - reserved.size;
+  return plan.concat(extraRows).filter((entry) => reserved.has(entry) || extra-- > 0);
 }
 
 const lane = ({ country, language }) => JSON.stringify([country, language]);

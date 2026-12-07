@@ -5214,6 +5214,8 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     if (url === 'https://api.tavily.com/extract') return json({ results: [] });
     if (url === 'https://api.deepseek.com/responses') {
       const request = JSON.parse(options.body);
+      if (request.text?.format?.name === 'acquisition_search_queries')
+        return fixtureResearchReply(request, { queries: [] });
       const { pages, sources } = fixtureResearchInput(request);
       paidRequests.push(request);
       if (sources)

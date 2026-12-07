@@ -359,8 +359,14 @@ test('单国重复计划改为全球后按新范围到期，保留时区及原�
   });
   const queries = [];
   const fetchImpl = async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (
+      url === 'https://api.deepseek.com/responses' &&
+      body.text?.format?.name === 'acquisition_search_queries'
+    )
+      return Response.json({ output_text: JSON.stringify({ queries: [] }) });
     assert.equal(url, 'https://api.tavily.com/search');
-    queries.push(JSON.parse(options.body).query);
+    queries.push(body.query);
     return Response.json({ results: [] });
   };
   await withApp(
@@ -397,7 +403,8 @@ test('单国重复计划改为全球后按新范围到期，保留时区及原�
           schedules: [plan],
         } = await api('schedules?summary=1');
         let job;
-        for (let i = 0; i < 200; i++) {
+        const deadline = performance.now() + 45_000;
+        while (performance.now() < deadline) {
           job = await api('jobs/' + plan.lastJobId);
           if (job.status !== 'running') break;
           await new Promise((resolve) => setTimeout(resolve, 10));

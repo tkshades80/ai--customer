@@ -553,7 +553,9 @@ test('两国立即获客和异国定时轮次并行，同国互斥，新增企�
     return { results: [{ url: known }, ...(match ? [{ url: match[5] }] : [])] };
   };
   native.providers.web.extract = async () => ({ results: [] });
-  native.providers.model.research = async ({ messages }) => {
+  native.providers.model.research = async ({ messages, schemaName }) => {
+    if (schemaName === 'acquisition_search_queries')
+      return { output_text: JSON.stringify({ queries: [] }) };
     const { pages, sources } = JSON.parse(messages[1].content);
     let response;
     if (sources) {
@@ -667,7 +669,15 @@ test('两国立即获客和异国定时轮次并行，同国互斥，新增企�
       assert.equal(socialSearches.length, expected.length ? 1 : 7);
       if (!expected.length)
         assert.ok(socialSearches.some(({ query }) => query.startsWith('site:x.com')));
-      assert.equal(job.searches - socialSearches.length, expected.length ? 4 : 24);
+      const websiteSearches = job.searchStats.filter(({ source_kind }) => source_kind === 'web');
+      if (expected.length) assert.equal(websiteSearches.length, 4);
+      else {
+        assert.ok(websiteSearches.length >= 19);
+        assert.equal(
+          new Set(websiteSearches.map(({ query }) => query)).size,
+          websiteSearches.length,
+        );
+      }
       if (!expected.length) {
         assert.equal(job.reason, 'exhausted');
         assert.equal(job.batch.previousBoundary, 'search_limit');
