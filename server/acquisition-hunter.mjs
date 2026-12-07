@@ -8,7 +8,7 @@ export function validateHunterGrades(value) {
     value.length > hunterGrades.length ||
     value.some((grade) => !hunterGrades.includes(grade))
   )
-    throw Object.assign(new Error('Hunter 适用评级请选择 A、B 或 C'), { status: 400 });
+    throw Object.assign(new Error('自动补查适用评级请选择 A、B 或 C'), { status: 400 });
   return hunterGrades.filter((grade) => value.includes(grade));
 }
 
@@ -78,7 +78,7 @@ export class AcquisitionHunterDispatch {
         if (message) state = 'skipped';
       } catch (error) {
         state = 'failed';
-        message = error.status ? error.message : '暂时无法安排 Hunter 补查，请在客户库重试';
+        message = error.status ? error.message : '暂时无法安排联系人补查，请在客户库重试';
       }
       save.run(state, message || null, this.scope, item.acquisition_id, item.record_id);
     }

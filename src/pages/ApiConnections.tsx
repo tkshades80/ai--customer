@@ -22,7 +22,7 @@ import {
 import { PageHeading } from '../components/PageHeading';
 import { Badge } from '../components/ui';
 import { useWorkspace } from '../app/WorkspaceProvider';
-import { hunter } from '../services/contactDirectory';
+import { contactLookup } from '../services/contactDirectory';
 import { connectionsApi } from '../services/acquisition';
 import { leadLibrary } from '../services/leadLibrary';
 import type { ConnectionSettings, WebSearchConnectionInput } from '../domain/types';
@@ -40,7 +40,7 @@ const DemoCustomsPage =
     : null;
 const connectionViews = [
   { id: 'search', label: '搜索 API', icon: Globe2 },
-  { id: 'hunter', label: '联系人查询', icon: UsersRound },
+  { id: 'contact-lookup', label: '联系人查询', icon: UsersRound },
   { id: 'customs', label: '海关数据', icon: Ship },
   { id: 'feishu', label: '飞书同步', icon: Database },
   { id: 'models', label: '大语言模型 API', icon: Sparkles },
@@ -48,10 +48,10 @@ const connectionViews = [
 ];
 const groups = [
   {
-    title: 'Hunter',
+    title: '联系人查询服务',
     icon: UsersRound,
-    view: 'hunter',
-    prefix: 'HUNTER_',
+    view: 'contact-lookup',
+    prefix: 'CONTACT_LOOKUP_',
     detail: '按已核实的公司官网查找采购负责人、高管和工作邮箱。',
   },
   {
@@ -112,8 +112,11 @@ export function ApiConnections() {
   const searchRowSequence = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [hunterStatus, setHunterStatus] = useState('');
+  const [contactLookupStatus, setContactLookupStatus] = useState('');
   const fields = settings ? connectionFormFields(settings, form) : [];
+  const lookupProviders = settings?.contactLookup?.providers || [];
+  const lookupDraft = fields.find(({ key }) => key === 'CONTACT_LOOKUP_PROVIDER')?.value;
+  const lookupFields = lookupProviders.find(({ value }) => value === lookupDraft)?.fields || [];
   const searchRows: SearchConnectionDraft[] =
     searchDraft ??
     settings?.webSearchConnections.map(({ id, provider, baseUrl }) => ({
@@ -124,7 +127,7 @@ export function ApiConnections() {
     })) ??
     [];
   function accept(value: ConnectionSettings) {
-    setHunterStatus('');
+    setContactLookupStatus('');
     setSettings(value);
     setForm(createConnectionForm());
     setSearchDraft(null);
@@ -183,19 +186,21 @@ export function ApiConnections() {
       setBusy(false);
     }
   }
-  async function checkHunter() {
+  async function checkContactLookup() {
     setBusy(true);
     setError('');
-    setHunterStatus('');
+    setContactLookupStatus('');
     try {
-      const result = await hunter.check();
+      const result = await contactLookup.check();
       const balance =
         result.credits !== null
           ? '剩余积分 ' + result.credits
           : result.searches !== null
             ? '剩余搜索额度 ' + result.searches
             : '';
-      setHunterStatus(['Hunter 连接成功', result.plan, balance].filter(Boolean).join(' · '));
+      setContactLookupStatus(
+        [result.provider + ' 连接成功', result.plan, balance].filter(Boolean).join(' · '),
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -398,20 +403,17 @@ export function ApiConnections() {
               </button>
             </section>
           )}
-          {view.id === 'hunter' && settings && (
+          {view.id === 'contact-lookup' && settings && (
             <div className="directory-actions">
               <button
                 type="button"
                 className="btn secondary"
-                onClick={() => void checkHunter()}
-                disabled={
-                  busy ||
-                  !settings.fields.find((field) => field.key === 'HUNTER_API_KEY')?.configured
-                }
+                onClick={() => void checkContactLookup()}
+                disabled={busy || !settings.contactLookup?.configured}
               >
-                测试已保存的 Hunter 连接
+                测试已保存的连接
               </button>
-              {hunterStatus && <span role="status">{hunterStatus}</span>}
+              {contactLookupStatus && <span role="status">{contactLookupStatus}</span>}
             </div>
           )}
           {settings &&
@@ -430,13 +432,18 @@ export function ApiConnections() {
                     {fields
                       .filter(
                         (field) =>
-                          field.key.startsWith(group.prefix) &&
+                          (field.key.startsWith(group.prefix) ||
+                            (group.view === 'contact-lookup' &&
+                              lookupFields.includes(field.key))) &&
                           field.key !== 'RESEARCH_MODEL_REASONING_EFFORT',
                       )
                       .map((field) => {
                         const editing = form.editingSecrets.includes(field.key);
                         const showMask = field.secret && field.configured && !editing;
-                        const options = providerOptions[field.key];
+                        const options =
+                          field.key === 'CONTACT_LOOKUP_PROVIDER'
+                            ? lookupProviders
+                            : providerOptions[field.key];
                         return (
                           <div className="connection-field" key={field.key}>
                             <label htmlFor={field.key} className="connection-field-label">

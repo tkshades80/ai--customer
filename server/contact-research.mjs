@@ -1,98 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { contactHandoffFormat } from '../src/domain/contact-directory.mjs';
-import { ContactDirectory, directoryChannel, sourceLink } from './contact-directory.mjs';
+import { ContactDirectory } from './contact-directory.mjs';
+import {
+  activeContactProvider,
+  contactProviderName,
+  requireContactProvider,
+} from './contact-providers.mjs';
 import { domainKey } from './website-identity.mjs';
 
-const api = 'https://api.hunter.io/v2/';
-const titles =
-  'Procurement Director,Head of Procurement,Chief Procurement Officer,Procurement Manager,Purchasing Director,Head of Purchasing,Purchasing Manager,Head of Sourcing,Strategic Sourcing Director,CEO,Managing Director,General Manager';
-const procurement = /\b(procurement|purchasing|sourcing)\b/i;
-const executive = /\b(ceo|chief executive officer|managing director|general manager)\b/i;
-export const hunterBatchLimit = 100;
+const batchLimit = 100;
+const legacyProvider = 'hunter';
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const nameKey = (name) =>
   String(name || '')
     .normalize('NFKC')
     .trim()
     .toLowerCase();
-const short = (value) => (typeof value === 'string' ? value.trim().slice(0, 320) : '');
-
-async function hunterRequest(key, path, params, fetchImpl) {
-  if (!key?.trim()) throw fail(409, '请先在 API 连接中配置 Hunter API Key');
-  if (key === 'test-api-key') throw fail(400, '请使用 Hunter 账户中的 API Key');
-  let response;
-  try {
-    const url = new URL(path, api);
-    url.search = new URLSearchParams(params).toString();
-    response = await fetchImpl(url, {
-      headers: { 'X-API-KEY': key },
-      redirect: 'error',
-      signal: AbortSignal.timeout(12000),
-    });
-  } catch {
-    throw fail(502, 'Hunter 暂时无法连接，请稍后重试');
-  }
-  if (response.status === 401 || response.status === 403)
-    throw fail(409, 'Hunter 认证失败，请检查 API Key 和账户权限');
-  if (response.status === 402 || response.status === 429) {
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 402 || body.errors?.some((item) => item.id === 'quota_exceeded'))
-      throw fail(429, 'Hunter 额度不足，请补充额度后重试');
-    throw fail(429, 'Hunter 请求受限，请稍后重试失败的公司');
-  }
-  if (!response.ok) throw fail(502, 'Hunter 查询失败，请稍后重试');
-  const body = await response.json().catch(() => null);
-  if (!body?.data) throw fail(502, 'Hunter 返回的数据暂时无法读取');
-  return body.data;
-}
-
-export async function checkHunter(key, fetchImpl) {
-  const account = await hunterRequest(key, 'account', {}, fetchImpl);
-  return {
-    plan: short(account.plan_name),
-    credits: account.requests?.credits?.remaining ?? null,
-    searches: account.requests?.searches?.remaining ?? null,
-  };
-}
-
-function candidates(data, host, market) {
-  if (data.domain === null && Array.isArray(data.emails) && !data.emails.length) return [];
-  if (typeof data.domain !== 'string' || domainKey('https://' + data.domain) !== host)
-    throw fail(502, 'Hunter 返回的公司域名与档案不一致');
-  if (!Array.isArray(data.emails)) throw fail(502, 'Hunter 返回的联系人格式无法读取');
-  const found = new Map();
-  for (const row of data.emails) {
-    const name = [short(row.first_name), short(row.last_name)].filter(Boolean).join(' ');
-    const title = short(row.position_raw || row.position);
-    const email = directoryChannel('email', row.value, market)?.value;
-    const purchasing = procurement.test(title);
-    if (!name || !email || row.type !== 'personal' || (!purchasing && !executive.test(title)))
-      continue;
-    if (email.split('@').at(-1) !== host) continue;
-    const verification = short(row.verification?.status);
-    const item = {
-      name,
-      title,
-      email,
-      purchasing,
-      verification,
-      inferred: row.provenance === 'inferred',
-      phone: directoryChannel('phone', row.phone_number, market)?.value,
-      linkedin: directoryChannel('linkedin', row.linkedin, market)?.value,
-      sources: [
-        ...new Set(
-          (Array.isArray(row.sources) ? row.sources : [])
-            .map((source) => sourceLink(source.uri))
-            .filter(Boolean),
-        ),
-      ].slice(0, 5),
-    };
-    if (!found.has(email)) found.set(email, item);
-  }
-  return [...found.values()]
-    .sort((a, b) => Number(b.purchasing) - Number(a.purchasing))
-    .slice(0, 5);
-}
 
 function asHandoff(lead, people, website) {
   const results = [];
@@ -141,7 +64,7 @@ function asHandoff(lead, people, website) {
             ...base,
             status: 'insufficient_evidence',
             source_url: person.sources[0],
-            note: 'Hunter 找到候选。请独立核实任职及联系方式归属，再录入客户档案。',
+            note: '查询找到候选。请独立核实任职及联系方式归属，再录入客户档案。',
           },
     );
   }
@@ -165,12 +88,28 @@ function asHandoff(lead, people, website) {
   return results;
 }
 
-export class HunterResearch {
-  constructor(library, { key, fetchImpl, reviewWebsite, isMaintaining }) {
+// Earlier records all used Hunter; successful empty responses count as an actual lookup.
+function legacyAttempt(selected, { status, message }) {
+  return !selected &&
+    (['found', 'no_result'].includes(status) ||
+      (status === 'failed' && message?.startsWith('Hunter')))
+    ? legacyProvider
+    : '';
+}
+
+function describeJob(job) {
+  return {
+    ...job,
+    providerName: job.providerName || contactProviderName(job.provider || legacyProvider),
+  };
+}
+
+export class ContactResearch {
+  constructor(library, { getEnv, fetchImpl, reviewWebsite, isMaintaining }) {
     this.directory = new ContactDirectory(library);
     this.db = library.db;
     this.scope = library.scope;
-    this.key = key;
+    this.getEnv = getEnv;
     this.fetchImpl = fetchImpl;
     this.reviewWebsite = reviewWebsite;
     this.isMaintaining = isMaintaining;
@@ -186,7 +125,7 @@ export class HunterResearch {
       .prepare('SELECT data FROM hunter_contact_jobs WHERE scope=? AND id=?')
       .get(this.scope, id);
     if (!row) throw fail(404, '没有找到这次联系人查询');
-    return JSON.parse(row.data);
+    return describeJob(JSON.parse(row.data));
   }
 
   exists(id) {
@@ -202,11 +141,24 @@ export class HunterResearch {
       this.db
         .prepare(
           `SELECT id, json_extract(data,'$.items[0].status') AS status,
-        json_extract(data,'$.items[0].message') AS message
+        json_extract(data,'$.items[0].message') AS message,
+        json_extract(data,'$.items[0].provider') AS attempted,
+        json_extract(data,'$.provider') AS selected,
+        json_extract(data,'$.providerName') AS providerName
       FROM hunter_contact_jobs WHERE scope=? AND id IN (SELECT value FROM json_each(?))`,
         )
         .all(this.scope, JSON.stringify(ids))
-        .map(({ id, status, message }) => [id, { status, message }]),
+        .map(({ id, status, message, attempted, selected, providerName }) => {
+          const provider = attempted || legacyAttempt(selected, { status, message });
+          return [
+            id,
+            {
+              status,
+              message,
+              ...(provider ? { provider: providerName || contactProviderName(provider) } : {}),
+            },
+          ];
+        }),
     );
   }
 
@@ -217,7 +169,8 @@ export class HunterResearch {
       )
       .all(this.scope, customer || '', customer || '')
       .map(({ data }) => JSON.parse(data))
-      .map(({ id, created_at, items, confirmed }) => ({
+      .map(({ id, created_at, items, confirmed, provider, providerName }) => ({
+        provider: providerName || contactProviderName(provider || legacyProvider),
         id,
         created_at,
         confirmed: Boolean(confirmed),
@@ -244,11 +197,13 @@ export class HunterResearch {
   submit(ids, scope, id = randomUUID()) {
     if (scope !== undefined && scope !== this.scope)
       throw fail(409, '客户库已切换，请刷新客户页面后重试');
-    if (!this.key()?.trim()) throw fail(409, '请先在 API 连接中配置 Hunter API Key');
+    const env = this.getEnv();
+    const provider = activeContactProvider(env);
+    requireContactProvider(env, provider);
     if (
       !Array.isArray(ids) ||
       !ids.length ||
-      ids.length > hunterBatchLimit ||
+      ids.length > batchLimit ||
       ids.some((id) => typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id))
     )
       throw fail(400, '请选择 1 至 100 家客户');
@@ -256,15 +211,21 @@ export class HunterResearch {
       const lead = this.directory.lead(id);
       return { id, name: lead.name, website: lead.website || '', status: 'queued' };
     });
-    const job = { id, created_at: new Date().toISOString(), items };
+    const job = {
+      id,
+      provider,
+      providerName: contactProviderName(provider),
+      created_at: new Date().toISOString(),
+      items,
+    };
     this.write(job);
     this.wake();
-    return job;
+    return describeJob(job);
   }
 
   retry(id) {
-    if (!this.key()?.trim()) throw fail(409, '请先在 API 连接中配置 Hunter API Key');
     const job = this.get(id);
+    requireContactProvider(this.getEnv(), job.provider || legacyProvider);
     if (job.confirmed || job.items.some(({ status }) => status === 'queued'))
       throw fail(409, '请在批次执行结束、确认前重试');
     for (const item of job.items) {
@@ -275,7 +236,7 @@ export class HunterResearch {
     }
     this.write(job);
     this.wake();
-    return job;
+    return describeJob(job);
   }
 
   preview(id) {
@@ -314,7 +275,7 @@ export class HunterResearch {
     if (!row) return;
     this.running = this.run(JSON.parse(row.data))
       .catch((error) => {
-        console.error('Hunter 联系人任务未能保存：' + (error.code || 'unknown'));
+        console.error('联系人查询任务未能保存：' + (error.code || 'unknown'));
       })
       .finally(() => {
         this.running = null;
@@ -336,19 +297,16 @@ export class HunterResearch {
           item.status = 'skipped';
           item.message = '公司官网缺失或已变更，请核实官网后重新发起查询';
         } else {
-          const key = this.key();
-          const data = await hunterRequest(
-            key,
-            'domain-search',
-            {
-              domain: host,
-              type: 'personal',
-              job_titles: titles,
-              limit: '10',
-            },
+          const env = this.getEnv();
+          const provider = job.provider || legacyProvider;
+          const adapter = requireContactProvider(env, provider);
+          item.provider = provider;
+          this.write(job);
+          const people = await adapter.search(
+            env,
+            { domain: host, market: lead.market },
             this.fetchImpl,
           );
-          const people = candidates(data, host, lead.market);
           let website;
           try {
             website = await this.reviewWebsite(
@@ -356,7 +314,7 @@ export class HunterResearch {
               people.map(({ name }) => name),
             );
           } catch {
-            item.message = '官网暂时无法读取，Hunter 结果可继续核对';
+            item.message = '官网暂时无法读取，联系人结果可继续核对';
           }
           item.people = people;
           item.whatsapp = website?.whatsapp || [];

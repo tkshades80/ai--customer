@@ -16,7 +16,7 @@ import { Badge, Empty, Modal } from '../components/ui';
 import { CompanyLogo } from '../components/CompanyLogo';
 import { ContactDirectoryPanel } from '../components/ContactDirectoryPanel';
 import { ContactActionMenu } from '../components/ContactActionMenu';
-import { HunterResearchModal } from '../components/HunterResearchModal';
+import { ContactLookupModal } from '../components/ContactLookupModal';
 import { ContactTransfer } from '../components/ContactTransfer';
 import { CustomerExport } from '../components/CustomerExport';
 import { CustomerProfile } from '../components/CustomerProfile';
@@ -138,7 +138,7 @@ export function LeadLibrary({
       stopPolling();
     };
   }, [listKey]);
-  const hunterJobId = params.get('hunterJob') || '';
+  const contactLookupJobId = params.get('contactLookupJob') || '';
   const selectedId = params.get('lead');
   const selectedVersion =
     remote?.leads.find((lead) => lead.id === selectedId)?.version || remote?.sync.revision;
@@ -673,19 +673,19 @@ export function LeadLibrary({
           </div>
         </Modal>
       )}
-      {/^[a-f0-9-]{36}$/.test(hunterJobId) && (
-        <HunterResearchModal
+      {/^[a-f0-9-]{36}$/.test(contactLookupJobId) && (
+        <ContactLookupModal
           ids={[]}
-          initialJobId={hunterJobId}
+          initialJobId={contactLookupJobId}
           onClose={() => {
             const next = new URLSearchParams(params);
-            next.delete('hunterJob');
+            next.delete('contactLookupJob');
             setParams(next);
           }}
         />
       )}
       {transfer === 'hunter' && (
-        <HunterResearchModal
+        <ContactLookupModal
           ids={contactSelection}
           scope={remote?.scope}
           onClose={() => setTransfer(undefined)}

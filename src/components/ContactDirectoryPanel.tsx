@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { HunterResearchModal } from './HunterResearchModal';
+import { ContactLookupModal } from './ContactLookupModal';
 import { Plus, RefreshCw } from 'lucide-react';
 import { formatBeijingTime } from '../domain/date-time.mjs';
 import {
@@ -154,7 +154,7 @@ export function ContactDirectoryPanel({
   return (
     <div className="contact-directory">
       {researching && (
-        <HunterResearchModal
+        <ContactLookupModal
           ids={[lead.id]}
           customer={lead.id}
           scope={scope}

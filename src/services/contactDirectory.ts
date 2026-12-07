@@ -102,7 +102,8 @@ export const contactDirectory = {
   pending: (offset = 0) => request<PendingBatch[]>('contact-directory/pending?offset=' + offset),
 };
 
-export type HunterJob = {
+export type ContactLookupJob = {
+  providerName: string;
   id: string;
   created_at: string;
   items: {
@@ -125,30 +126,39 @@ export type HunterJob = {
   }[];
   confirmed?: ContactPreview;
 };
-export type HunterHistory = {
+export type ContactLookupHistory = {
   configured: boolean;
   jobs: {
     id: string;
     created_at: string;
     companies: string[];
+    provider: string;
     total: number;
     completed: number;
     confirmed: boolean;
   }[];
 };
-export const hunter = {
+export const contactLookup = {
   async check() {
-    const response = await fetch('/api/v1/connections/hunter/check', { method: 'POST' });
+    const response = await fetch('/api/v1/connections/contact-lookup/check', { method: 'POST' });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Hunter 连接测试失败');
-    return data as { plan: string; credits: number | null; searches: number | null };
+    if (!response.ok) throw new Error(data.error || '联系人服务连接测试失败');
+    return data as {
+      provider: string;
+      plan: string;
+      credits: number | null;
+      searches: number | null;
+    };
   },
   history: (id?: string) =>
-    request<HunterHistory>('hunter' + (id ? '?customer=' + encodeURIComponent(id) : '')),
-  submit: (ids: string[], scope?: string) => request<HunterJob>('hunter', 'POST', { ids, scope }),
-  detail: (id: string) => request<HunterJob>('hunter/' + id),
-  retry: (id: string) => request<HunterJob>('hunter/' + id + '/retry', 'POST'),
-  preview: (id: string) => request<ContactPreview>('hunter/' + id + '/preview'),
+    request<ContactLookupHistory>(
+      'contact-lookup' + (id ? '?customer=' + encodeURIComponent(id) : ''),
+    ),
+  submit: (ids: string[], scope?: string) =>
+    request<ContactLookupJob>('contact-lookup', 'POST', { ids, scope }),
+  detail: (id: string) => request<ContactLookupJob>('contact-lookup/' + id),
+  retry: (id: string) => request<ContactLookupJob>('contact-lookup/' + id + '/retry', 'POST'),
+  preview: (id: string) => request<ContactPreview>('contact-lookup/' + id + '/preview'),
   confirm: (id: string, token: string) =>
-    request<ContactPreview>('hunter/' + id + '/confirm', 'POST', { token }),
+    request<ContactPreview>('contact-lookup/' + id + '/confirm', 'POST', { token }),
 };

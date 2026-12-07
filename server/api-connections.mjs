@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  activeContactProvider,
+  contactProviders,
+  contactProviderSetting,
+  contactProviderStatus,
+  defaultContactProvider,
+} from './contact-providers.mjs';
 import { documentModelConfig } from './product-documents.mjs';
 import {
   acquisitionConfig,
@@ -11,8 +18,14 @@ import {
   webSearchProviders,
 } from './acquisition-config.mjs';
 
+export const contactConnectionFields = new Set([
+  contactProviderSetting,
+  ...Object.values(contactProviders).flatMap(({ fields }) => fields.map(([key]) => key)),
+]);
+
 const fields = [
-  ['HUNTER_API_KEY', 'Hunter API Key', true],
+  [contactProviderSetting, '服务商', false],
+  ...Object.values(contactProviders).flatMap(({ fields }) => fields),
   ['WEB_SEARCH_PROVIDER', '网页检索提供方', false, webSearchProviders],
   ['WEB_SEARCH_BASE_URL', '网页检索 API 基础地址', false],
   ['WEB_SEARCH_API_KEY', '网页检索 API Key', true],
@@ -119,12 +132,21 @@ export class ApiConnections {
       RESEARCH_MODEL_REASONING_EFFORT: research.model.reasoningEffort,
     };
     const defaults = {
+      [contactProviderSetting]: defaultContactProvider,
       WEB_SEARCH_PROVIDER: 'tavily',
       RESEARCH_MODEL_PROVIDER: 'deepseek',
       DEEPSEEK_MODEL: 'deepseek-flash',
     };
     return {
       provider: 'native',
+      contactLookup: {
+        ...contactProviderStatus(env),
+        providers: Object.entries(contactProviders).map(([value, { label, fields }]) => ({
+          value,
+          label,
+          fields: fields.map(([key]) => key),
+        })),
+      },
       webSearchProvider: config.webSearchProvider,
       researchModelProvider: config.researchModelProvider,
       webSearchConnectionLimit: maxWebSearchConnections,
@@ -195,6 +217,11 @@ export class ApiConnections {
       }
     }
     const merged = { ...this.base, ...next };
+    if (
+      Object.hasOwn(body.values, contactProviderSetting) &&
+      !Object.hasOwn(contactProviders, activeContactProvider(merged))
+    )
+      throw fail('此联系人查询服务商暂不可用');
     if (
       merged.RESEARCH_MODEL_MODEL &&
       !/^[^\s\u0000-\u001f\u007f]{1,200}$/u.test(merged.RESEARCH_MODEL_MODEL)

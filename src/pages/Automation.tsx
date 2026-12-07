@@ -694,7 +694,7 @@ export function Automation() {
               : '仅收录客户和研究资料'}
           </small>
           {!!input.hunter_grades?.length && (
-            <small>Hunter 自动补查 · {input.hunter_grades.join('、')} 级</small>
+            <small>自动补查联系人 · {input.hunter_grades.join('、')} 级</small>
           )}
           {input.auto_first_touch && input.auto_follow_up && (
             <small>首封未回复时按邮件中心的跟进序列执行</small>
@@ -1281,21 +1281,22 @@ export function Automation() {
                         type="checkbox"
                         checked={Boolean(input.hunter_grades?.length)}
                         disabled={
-                          localDemo || (!status?.hunterConfigured && !input.hunter_grades?.length)
+                          localDemo ||
+                          (!status?.contactLookupConfigured && !input.hunter_grades?.length)
                         }
                         onChange={(event) =>
                           patch({ hunter_grades: event.target.checked ? ['A'] : [] })
                         }
                       />
-                      用 Hunter 自动补查联系人
+                      自动补查联系人
                     </label>
-                    {!status?.hunterConfigured && !localDemo && (
+                    {!status?.contactLookupConfigured && !localDemo && (
                       <p className="acq-preference-help">
                         请先在{' '}
-                        <Link to="/settings?tab=hunter" target="_blank" rel="noreferrer">
+                        <Link to="/settings?tab=contact-lookup" target="_blank" rel="noreferrer">
                           API 连接
                         </Link>{' '}
-                        配置 Hunter。
+                        配置联系人查询服务。
                         <button
                           type="button"
                           className="acq-text-button"

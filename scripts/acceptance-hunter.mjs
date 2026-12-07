@@ -233,7 +233,7 @@ export async function startHunterAcceptance(
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const acquisition = process.argv.includes('--acquisition');
   const app = await startHunterAcceptance(
-    Number(process.argv[2] || (acquisition ? 54974 : 54973)),
+    Number(process.argv[2] || (acquisition ? 54976 : 54975)),
     true,
     acquisition,
   );

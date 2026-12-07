@@ -26,7 +26,8 @@ import {
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
 import { validateHunterGrades } from './acquisition-hunter.mjs';
-import { checkHunter, HunterResearch } from './hunter-research.mjs';
+import { ContactResearch } from './contact-research.mjs';
+import { contactProviderStatus, requireContactProvider } from './contact-providers.mjs';
 import {
   ContactDirectory,
   contactFileBytes,
@@ -49,7 +50,7 @@ import {
   reviewBrowserPage,
 } from './acquisition-reviews.mjs';
 import { createAcquisitionProvider } from './acquisition-provider.mjs';
-import { ApiConnections } from './api-connections.mjs';
+import { ApiConnections, contactConnectionFields } from './api-connections.mjs';
 import { AcquisitionSchedules } from './acquisition-schedules.mjs';
 import { ProductCatalog } from './product-catalog.mjs';
 import { workbookPage } from './product-workbooks.mjs';
@@ -203,7 +204,7 @@ export function createApp({
   const brandingCache = new BrandingCache({ path: env.BRANDING_CACHE_PATH, ...brandingOptions });
   let leadLibrary;
   let customerExports;
-  let hunterResearch;
+  let contactResearch;
   let leadPerformance = new LeadPerformance();
   const library = () => {
     if (!leadLibrary) {
@@ -280,7 +281,9 @@ export function createApp({
     const totals = { manualInserted, confirmedInserted: (snapshot.inserted || 0) + manualInserted };
     if (summary) return { ...snapshot, ...totals };
     const resolutions = reviews().forJob(job.id);
-    const hunterStates = job.input?.hunter_grades?.length ? acquireHunterStates(job.id) : null;
+    const contactLookupStates = job.input?.hunter_grades?.length
+      ? acquisitionContactLookupStates(job.id)
+      : null;
     const progressId =
       job.current?.operation_id ||
       (job.pendingSearch && job.searchStats.at(-1)?.discoveryRequestId);
@@ -294,10 +297,10 @@ export function createApp({
       rows: snapshot.rows.map((row, index) => ({
         ...row,
         ...(resolutions.has(index) ? { review_resolution: resolutions.get(index) } : {}),
-        ...(hunterStates && hunterStates.has(row.record_id)
-          ? { hunter: hunterStates.get(row.record_id) }
-          : hunterStates && row.result === 'duplicate'
-            ? { hunter: { status: 'skipped', message: '本轮未新增此客户' } }
+        ...(contactLookupStates && contactLookupStates.has(row.record_id)
+          ? { contactLookup: contactLookupStates.get(row.record_id) }
+          : contactLookupStates && row.result === 'duplicate'
+            ? { contactLookup: { status: 'skipped', message: '本轮未新增此客户' } }
             : {}),
       })),
     };
@@ -621,7 +624,7 @@ export function createApp({
             direct:
               Number(Boolean(directTask)) +
               activeReviews.size +
-              Number(Boolean(hunterResearch?.running)),
+              Number(Boolean(contactResearch?.running)),
             outreach: Number(Boolean(outbound?.running)) + (outbound?.preparing?.size || 0),
             replies: outbound?.replies?.pending.size || 0,
             whatsapp: Number(Boolean(whatsapp?.work || whatsapp?.mediaWork)),
@@ -841,12 +844,17 @@ export function createApp({
           }
           throw new ApiError(405, '不支持此邮件回流设置操作');
         }
-        if (url.pathname === '/api/v1/connections/hunter/check' && request.method === 'POST')
-          return json(
-            response,
-            200,
-            await checkHunter(connections.environment().HUNTER_API_KEY, fetchImpl),
-          );
+        if (
+          url.pathname === '/api/v1/connections/contact-lookup/check' &&
+          request.method === 'POST'
+        ) {
+          const env = connections.environment();
+          const adapter = requireContactProvider(env);
+          return json(response, 200, {
+            provider: adapter.label,
+            ...(await adapter.check(env, fetchImpl)),
+          });
+        }
         if (url.pathname === '/api/v1/connections') {
           if (request.method === 'GET') return json(response, 200, connections.view());
           if (request.method === 'PUT') {
@@ -863,7 +871,7 @@ export function createApp({
               keys.every(
                 (key) =>
                   key === 'MATERIAL_DEEPSEEK_API_KEY' ||
-                  key === 'HUNTER_API_KEY' ||
+                  contactConnectionFields.has(key) ||
                   (!productKnowledge?.documents.running.size &&
                     /^DOCUMENT_MODEL_(BASE_URL|API_KEY|MODEL)$/.test(key)),
               );
@@ -872,7 +880,7 @@ export function createApp({
             const document = productKnowledge?.documents.running.keys().next().value;
             const blocker =
               directTask ||
-              (hunterResearch?.running && 'Hunter 联系人查询正在执行') ||
+              (contactResearch?.running && '联系人查询正在执行') ||
               (review && `获客企业核实（${review}）正在执行`) ||
               (business.active && '客户业务写入正在执行') ||
               (business.syncing && '客户业务同步正在执行') ||
@@ -885,7 +893,7 @@ export function createApp({
             leadLibrary?.close();
             leadLibrary = undefined;
             customerExports = undefined;
-            hunterResearch = undefined;
+            contactResearch = undefined;
             leadPerformance = new LeadPerformance();
             overview.reset();
             business.reset();
@@ -1209,15 +1217,15 @@ export function createApp({
             return await manager.download(response, id, number);
           throw new ApiError(405, '不支持的导出操作');
         }
-        const hunterRoute = url.pathname.match(
-          /^\/api\/v1\/leads\/hunter(?:\/([a-f0-9-]{36})(?:\/(retry|preview|confirm))?)?$/,
+        const lookupRoute = url.pathname.match(
+          /^\/api\/v1\/leads\/contact-lookup(?:\/([a-f0-9-]{36})(?:\/(retry|preview|confirm))?)?$/,
         );
-        if (hunterRoute) {
-          const [, id, action] = hunterRoute;
-          const manager = hunter();
+        if (lookupRoute) {
+          const [, id, action] = lookupRoute;
+          const manager = contactLookup();
           if (!id && request.method === 'GET')
             return json(response, 200, {
-              configured: Boolean(connections.environment().HUNTER_API_KEY?.trim()),
+              ...contactProviderStatus(connections.environment()),
               jobs: manager.list(url.searchParams.get('customer')),
             });
           if (!id && request.method === 'POST') {
@@ -1234,7 +1242,7 @@ export function createApp({
             return json(response, 200, manager.preview(id));
           if (action === 'confirm' && request.method === 'POST')
             return json(response, 200, manager.confirm(id, (await readJson(request))?.token));
-          throw new ApiError(405, '不支持此 Hunter 查询操作');
+          throw new ApiError(405, '不支持此 联系人查询操作');
         }
         const directoryBatchRoute = url.pathname.match(
           /^\/api\/v1\/leads\/contact-directory\/(preview|confirm|pending)$/,
@@ -1425,7 +1433,7 @@ export function createApp({
         if (url.pathname === `${prefix}/status` && request.method === 'GET')
           return json(response, 200, {
             ...provider.info,
-            hunterConfigured: Boolean(connections.environment().HUNTER_API_KEY?.trim()),
+            contactLookupConfigured: contactProviderStatus(connections.environment()).configured,
           });
         if (
           url.pathname === `${prefix}/jobs` &&
@@ -1820,18 +1828,18 @@ export function createApp({
       () => business.state().store.development(),
       isMaintaining,
     ));
-  const hunter = () =>
-    (hunterResearch ??= new HunterResearch(library(), {
-      key: () => connections.environment().HUNTER_API_KEY,
+  const contactLookup = () =>
+    (contactResearch ??= new ContactResearch(library(), {
+      getEnv: () => connections.environment(),
       fetchImpl,
       isMaintaining,
       reviewWebsite: (lead, names) =>
         reviewWebsiteContacts(lead, provider.savedContactEvidence(lead), readContactWebsite, names),
     }));
-  const acquireHunterStates = (id) => {
+  const acquisitionContactLookupStates = (id) => {
     const entries = jobs().hunterDispatch.forJob(id);
     const results = entries.some((item) => item.state === 'queued')
-      ? hunter().summaries(
+      ? contactLookup().summaries(
           entries.filter((item) => item.state === 'queued').map((item) => item.hunter_id),
         )
       : new Map();
@@ -1844,9 +1852,9 @@ export function createApp({
       ]),
     );
   };
-  const dispatchAcquisitionHunter = () => {
+  const dispatchAcquisitionContactLookup = () => {
     batch?.hunterDispatch.dispatch((item) => {
-      const manager = hunter();
+      const manager = contactLookup();
       if (manager.exists(item.hunter_id)) return;
       const lead = manager.directory.lead(item.record_id);
       if (
@@ -1879,10 +1887,10 @@ export function createApp({
         startBackground();
         exports().wake();
         try {
-          dispatchAcquisitionHunter();
-          if (hunterResearch || connections.environment().HUNTER_API_KEY) hunter().wake();
+          dispatchAcquisitionContactLookup();
+          contactLookup().wake();
         } catch (error) {
-          console.error('Hunter 后台补查暂未启动：' + (error.code || 'unknown'));
+          console.error('联系人后台补查暂未启动：' + (error.code || 'unknown'));
         }
         void provider.maintainPageSnapshots()?.catch((error) => {
           console.error('官网快照清理失败：' + error.message);
@@ -1913,7 +1921,7 @@ export function createApp({
       batch?.close(),
       business.close(),
       whatsapp?.close(),
-      hunterResearch?.running,
+      contactResearch?.running,
     ].filter(Boolean);
     cleanupWork = Promise.allSettled(pending).then(cleanup);
     void cleanupWork.catch((error) => console.error(error.message));

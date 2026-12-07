@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { formatBeijingTime } from '../domain/date-time.mjs';
 import {
-  hunter,
-  type HunterJob,
-  type HunterHistory,
+  contactLookup,
+  type ContactLookupJob,
+  type ContactLookupHistory,
   type ContactPreview,
 } from '../services/contactDirectory';
 import { ChangeList } from './ContactTransfer';
@@ -27,7 +27,7 @@ const verification: Record<string, string> = {
   disposable: '临时邮箱',
 };
 
-export function HunterResearchModal({
+export function ContactLookupModal({
   ids,
   scope,
   customer,
@@ -42,8 +42,8 @@ export function HunterResearchModal({
   onConfirmed?: () => void;
   initialJobId?: string;
 }) {
-  const [history, setHistory] = useState<HunterHistory>();
-  const [job, setJob] = useState<HunterJob>();
+  const [history, setHistory] = useState<ContactLookupHistory>();
+  const [job, setJob] = useState<ContactLookupJob>();
   const [preview, setPreview] = useState<ContactPreview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -67,8 +67,8 @@ export function HunterResearchModal({
 
   useEffect(() => {
     void run(async () => {
-      setHistory(await hunter.history(customer));
-      if (initialJobId) show(await hunter.detail(initialJobId));
+      setHistory(await contactLookup.history(customer));
+      if (initialJobId) show(await contactLookup.detail(initialJobId));
     });
   }, [customer, initialJobId]);
   useEffect(() => {
@@ -77,7 +77,7 @@ export function HunterResearchModal({
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
       try {
-        const latest = await hunter.detail(job.id);
+        const latest = await contactLookup.detail(job.id);
         if (!active) return;
         setJob(latest);
         setError('');
@@ -95,21 +95,26 @@ export function HunterResearchModal({
     };
   }, [job?.id, pending]);
 
-  function show(result: HunterJob) {
+  function show(result: ContactLookupJob) {
     setJob(result);
     setPreview(result.confirmed);
   }
 
   return (
-    <Modal title="查找联系人 · Hunter" wide onClose={onClose}>
+    <Modal title="查找联系人" wide onClose={onClose}>
       <div className="directory-transfer">
         {history?.configured === false && (
           <p>
             请先在{' '}
-            <a className="text-link" href="/settings?tab=hunter" target="_blank" rel="noreferrer">
+            <a
+              className="text-link"
+              href="/settings?tab=contact-lookup"
+              target="_blank"
+              rel="noreferrer"
+            >
               API 连接
             </a>{' '}
-            配置 Hunter。保存后返回这里，点击「重新检查连接」。
+            配置联系人查询服务。保存后返回这里，点击「重新检查连接」。
           </p>
         )}
         {!history?.configured && (
@@ -117,13 +122,13 @@ export function HunterResearchModal({
             type="button"
             className="btn secondary"
             disabled={busy}
-            onClick={() => void run(async () => setHistory(await hunter.history(customer)))}
+            onClick={() => void run(async () => setHistory(await contactLookup.history(customer)))}
           >
             重新检查连接
           </button>
         )}
         {ids.length > 100 && <p>每批最多查询 100 家，请调整勾选范围。</p>}
-        {!ids.length && <p>勾选要查询的客户，或打开下方的查询记录。</p>}
+        {!job && !ids.length && <p>勾选要查询的客户，或打开下方的查询记录。</p>}
         {!job && ids.length > 0 && (
           <p>查找采购总监、采购负责人和可接洽的高管，结果需确认后才会写入档案。</p>
         )}
@@ -133,7 +138,7 @@ export function HunterResearchModal({
               type="button"
               className="btn primary"
               disabled={busy || !history?.configured || ids.length > 100}
-              onClick={() => void run(async () => show(await hunter.submit(ids, scope)))}
+              onClick={() => void run(async () => show(await contactLookup.submit(ids, scope)))}
             >
               查找 {ids.length} 家客户的联系人
             </button>
@@ -145,7 +150,7 @@ export function HunterResearchModal({
               disabled={busy}
               onClick={() =>
                 void run(async () => {
-                  setHistory(await hunter.history(customer));
+                  setHistory(await contactLookup.history(customer));
                   setJob(undefined);
                   setPreview(undefined);
                 })
@@ -166,14 +171,16 @@ export function HunterResearchModal({
                     type="button"
                     className="text-link"
                     disabled={busy}
-                    onClick={() => void run(async () => show(await hunter.detail(item.id)))}
+                    onClick={() => void run(async () => show(await contactLookup.detail(item.id)))}
                   >
                     {item.companies.join('、')}
                     {item.total > item.companies.length ? ' 等' : ''}
                     {' · '}
                     {item.completed}/{item.total} 家{item.confirmed ? ' · 已确认' : ''}
                   </button>
-                  <p className="muted">{formatBeijingTime(item.created_at)}</p>
+                  <p className="muted">
+                    {formatBeijingTime(item.created_at)} · 服务商 {item.provider}
+                  </p>
                 </li>
               ))}
             </ul>
@@ -182,6 +189,7 @@ export function HunterResearchModal({
         {job && (
           <section className="directory-pending">
             <h3>按公司查看结果</h3>
+            <p className="muted">服务商 {job.providerName}</p>
             <p role="status">
               {job.items.filter((item) => item.status !== 'queued').length}/{job.items.length}{' '}
               家已处理
@@ -236,7 +244,7 @@ export function HunterResearchModal({
                   type="button"
                   className="btn secondary"
                   disabled={busy}
-                  onClick={() => void run(async () => show(await hunter.retry(job.id)))}
+                  onClick={() => void run(async () => show(await contactLookup.retry(job.id)))}
                 >
                   重试失败的 {failures} 家
                 </button>
@@ -246,7 +254,9 @@ export function HunterResearchModal({
                   type="button"
                   className="btn secondary"
                   disabled={busy}
-                  onClick={() => void run(async () => setPreview(await hunter.preview(job.id)))}
+                  onClick={() =>
+                    void run(async () => setPreview(await contactLookup.preview(job.id)))
+                  }
                 >
                   {preview ? '重新生成预览' : '预览联系人变更'}
                 </button>
@@ -265,7 +275,7 @@ export function HunterResearchModal({
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
-                    setPreview(await hunter.confirm(job.id, preview.token));
+                    setPreview(await contactLookup.confirm(job.id, preview.token));
                     onConfirmed?.();
                   })
                 }

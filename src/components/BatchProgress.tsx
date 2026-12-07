@@ -19,7 +19,7 @@ const states = {
   completed: '目标已完成',
   partial: '部分完成',
 };
-const hunterResults = {
+const contactLookupResults = {
   queued: '等待补查',
   skipped: '已跳过',
   failed: '补查失败',
@@ -694,12 +694,15 @@ function DetailRows({
                 {row.reason}
               </p>
             )}
-            {row.hunter && (
+            {row.contactLookup && (
               <p className="batch-company-reason">
-                Hunter · {hunterResults[row.hunter.status]}
-                {row.hunter.message && ' · ' + row.hunter.message}{' '}
-                {row.hunter.jobId && row.hunter.status !== 'queued' && (
-                  <Link to={'/leads?hunterJob=' + encodeURIComponent(row.hunter.jobId)}>
+                联系人补查 · {contactLookupResults[row.contactLookup.status]}
+                {row.contactLookup.provider && ' · 服务商 ' + row.contactLookup.provider}
+                {row.contactLookup.message && ' · ' + row.contactLookup.message}{' '}
+                {row.contactLookup.jobId && row.contactLookup.status !== 'queued' && (
+                  <Link
+                    to={'/leads?contactLookupJob=' + encodeURIComponent(row.contactLookup.jobId)}
+                  >
                     查看补查结果
                   </Link>
                 )}
@@ -937,7 +940,7 @@ export function BatchProgress(props: BatchProgressProps) {
     };
   }, [job.id, job.updatedAt, job.summary, revision]);
   const value = job.summary ? (detail?.id === job.id ? detail : null) : job;
-  const hunterPending = value?.rows.some((row) => row.hunter?.status === 'queued');
+  const hunterPending = value?.rows.some((row) => row.contactLookup?.status === 'queued');
   useEffect(() => {
     if (!job.summary || !hunterPending) return;
     const timer = setTimeout(() => setRevision((n) => n + 1), 2500);

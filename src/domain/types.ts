@@ -80,7 +80,7 @@ export interface DiscoveryQuery {
   family?: string;
 }
 export interface IntegrationStatus {
-  hunterConfigured?: boolean;
+  contactLookupConfigured?: boolean;
   configured: boolean;
   provider?: 'native';
   nativeReady?: boolean;
@@ -208,7 +208,8 @@ export interface AcquisitionJob {
     collection_attempts?: WebsiteCollectionAttempt[];
     paid_requests?: AcquisitionPaidRequest[];
     web_usage?: { web_extract_calls: number; web_extract_credits?: number };
-    hunter?: {
+    contactLookup?: {
+      provider?: string;
       status: 'queued' | 'skipped' | 'failed' | 'found' | 'no_result';
       message?: string;
       jobId?: string;
@@ -272,6 +273,11 @@ export interface WebSearchConnectionInput {
 }
 
 export interface ConnectionSettings {
+  contactLookup?: {
+    provider: string;
+    configured: boolean;
+    providers: { value: string; label: string; fields: string[] }[];
+  };
   provider: string;
   ready: boolean;
   webSearchConnections: (Omit<WebSearchConnectionInput, 'apiKey'> & {

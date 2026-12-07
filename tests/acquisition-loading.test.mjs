@@ -165,17 +165,19 @@ test('展开摘要才读取详情，更新时间变化后刷新，旧请求不�
     return BatchProgress({ job, busy: false, control() {} });
   };
   const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const detailEffect = () => effects.at(-2);
   const first = { id: 'first', summary: true, updatedAt: 'v1', rows: [] };
   render(first);
   assert.equal(reads.length, 0);
-  const cleanup = effects.at(-1).effect();
+  const initial = detailEffect();
+  const cleanup = initial.effect();
   assert.equal(reads[0].id, 'first');
   render({ ...first, updatedAt: 'v2' });
-  assert.notDeepEqual(effects[0].deps, effects[1].deps);
+  assert.notDeepEqual(initial.deps, detailEffect().deps);
   cleanup();
   assert.equal(reads[0].signal.aborted, true);
   render({ ...first, id: 'second' });
-  const cleanupSecond = effects.at(-1).effect();
+  const cleanupSecond = detailEffect().effect();
   reads[1].resolve({ id: 'second', rows: [{ result: 'inserted' }] });
   await flush();
   reads[0].resolve({ id: 'first', rows: [] });
@@ -184,7 +186,7 @@ test('展开摘要才读取详情，更新时间变化后刷新，旧请求不�
   assert.equal(states[0].rows.length, 1);
   cleanupSecond();
   render({ id: 'full', rows: [] });
-  effects.at(-1).effect();
+  detailEffect().effect();
   assert.equal(reads.length, 2, '完整任务沿用原数据，不重复读取');
 });
 
