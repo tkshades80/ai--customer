@@ -138,6 +138,7 @@ export function LeadLibrary({
       stopPolling();
     };
   }, [listKey]);
+  const hunterJobId = params.get('hunterJob') || '';
   const selectedId = params.get('lead');
   const selectedVersion =
     remote?.leads.find((lead) => lead.id === selectedId)?.version || remote?.sync.revision;
@@ -671,6 +672,17 @@ export function LeadLibrary({
             )}
           </div>
         </Modal>
+      )}
+      {/^[a-f0-9-]{36}$/.test(hunterJobId) && (
+        <HunterResearchModal
+          ids={[]}
+          initialJobId={hunterJobId}
+          onClose={() => {
+            const next = new URLSearchParams(params);
+            next.delete('hunterJob');
+            setParams(next);
+          }}
+        />
       )}
       {transfer === 'hunter' && (
         <HunterResearchModal

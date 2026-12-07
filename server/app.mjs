@@ -25,8 +25,13 @@ import {
 } from './initial-page.mjs';
 import { isDevelopmentCustomer, websiteAdmissionVersion } from './customer-eligibility.mjs';
 import { BrandingCache } from './branding-cache.mjs';
+import { validateHunterGrades } from './acquisition-hunter.mjs';
 import { checkHunter, HunterResearch } from './hunter-research.mjs';
-import { ContactDirectory, contactFileBytes } from './contact-directory.mjs';
+import {
+  ContactDirectory,
+  contactFileBytes,
+  hasNamedProcurementEmail,
+} from './contact-directory.mjs';
 import { CustomerExports } from './customer-exports.mjs';
 import { reviewWebsiteContacts } from './contact-website-review.mjs';
 import { countryTarget, validateTarget } from './search-target.mjs';
@@ -110,6 +115,8 @@ function validateResourceBudget(value) {
 }
 export function validateInput(input, { requireOutreachConfirmation = false } = {}) {
   const target = validateTarget(input);
+  if (input.hunter_grades !== undefined)
+    target.hunter_grades = validateHunterGrades(input.hunter_grades);
   if (input.auto_first_touch !== undefined)
     target.auto_first_touch = validateAutoFirstTouch(input.auto_first_touch);
   if (
@@ -273,6 +280,7 @@ export function createApp({
     const totals = { manualInserted, confirmedInserted: (snapshot.inserted || 0) + manualInserted };
     if (summary) return { ...snapshot, ...totals };
     const resolutions = reviews().forJob(job.id);
+    const hunterStates = job.input?.hunter_grades?.length ? acquireHunterStates(job.id) : null;
     const progressId =
       job.current?.operation_id ||
       (job.pendingSearch && job.searchStats.at(-1)?.discoveryRequestId);
@@ -286,6 +294,11 @@ export function createApp({
       rows: snapshot.rows.map((row, index) => ({
         ...row,
         ...(resolutions.has(index) ? { review_resolution: resolutions.get(index) } : {}),
+        ...(hunterStates && hunterStates.has(row.record_id)
+          ? { hunter: hunterStates.get(row.record_id) }
+          : hunterStates && row.result === 'duplicate'
+            ? { hunter: { status: 'skipped', message: '本轮未新增此客户' } }
+            : {}),
       })),
     };
   };
@@ -1410,7 +1423,10 @@ export function createApp({
           return json(response, 200, await brandingCache.get(lead));
         }
         if (url.pathname === `${prefix}/status` && request.method === 'GET')
-          return json(response, 200, provider.info);
+          return json(response, 200, {
+            ...provider.info,
+            hunterConfigured: Boolean(connections.environment().HUNTER_API_KEY?.trim()),
+          });
         if (
           url.pathname === `${prefix}/jobs` &&
           request.method === 'GET' &&
@@ -1812,6 +1828,39 @@ export function createApp({
       reviewWebsite: (lead, names) =>
         reviewWebsiteContacts(lead, provider.savedContactEvidence(lead), readContactWebsite, names),
     }));
+  const acquireHunterStates = (id) => {
+    const entries = jobs().hunterDispatch.forJob(id);
+    const results = entries.some((item) => item.state === 'queued')
+      ? hunter().summaries(
+          entries.filter((item) => item.state === 'queued').map((item) => item.hunter_id),
+        )
+      : new Map();
+    return new Map(
+      entries.map((item) => [
+        item.record_id,
+        item.state === 'queued'
+          ? { status: 'queued', ...results.get(item.hunter_id), jobId: item.hunter_id }
+          : { status: item.state === 'pending' ? 'queued' : item.state, message: item.message },
+      ]),
+    );
+  };
+  const dispatchAcquisitionHunter = () => {
+    batch?.hunterDispatch.dispatch((item) => {
+      const manager = hunter();
+      if (manager.exists(item.hunter_id)) return;
+      const lead = manager.directory.lead(item.record_id);
+      if (
+        domainKey(lead.website) !== item.domain ||
+        manager.directory.read(lead).former_website !== undefined
+      )
+        return '客户官网缺失或已变更，请先核实';
+      const decorated = provider.decorateLeads({ leads: [lead] }, { withResponsibilities: true })
+        .leads[0];
+      if (hasNamedProcurementEmail(decorated, manager.directory.view(lead).owners))
+        return '已有可通过商务邮箱联系的采购负责人';
+      manager.submit([lead.id], library().scope, item.hunter_id);
+    });
+  };
   const startBackground = () => {
     if (backgroundStarted || isMaintaining()) return;
     backgroundStarted = true;
@@ -1829,7 +1878,12 @@ export function createApp({
       else {
         startBackground();
         exports().wake();
-        if (hunterResearch || connections.environment().HUNTER_API_KEY) hunter().wake();
+        try {
+          dispatchAcquisitionHunter();
+          if (hunterResearch || connections.environment().HUNTER_API_KEY) hunter().wake();
+        } catch (error) {
+          console.error('Hunter 后台补查暂未启动：' + (error.code || 'unknown'));
+        }
         void provider.maintainPageSnapshots()?.catch((error) => {
           console.error('官网快照清理失败：' + error.message);
         });

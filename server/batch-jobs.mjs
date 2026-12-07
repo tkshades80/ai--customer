@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToRequests } from 'node:timers/promises';
+import { AcquisitionHunterDispatch } from './acquisition-hunter.mjs';
 import { domainKey } from './website-identity.mjs';
 import { webQuotaExhausted } from './research-providers.mjs';
 import {
@@ -284,6 +285,7 @@ export class BatchJobs {
     this.schedule = schedule;
     this.provider = provider;
     this.scope = scope || provider;
+    this.hunterDispatch = new AcquisitionHunterDispatch(this.db, this.scope);
     this.identityVersion = identityVersion;
     this.acquisitionWorkflowFor = acquisitionWorkflowFor;
     this.assertAutomaticIdentityIntegrity = assertAutomaticIdentityIntegrity;
@@ -1630,6 +1632,7 @@ export class BatchJobs {
         const country = countryFor(output.research?.actual_country) || countryFor(record.market);
         if (country) acceptedRow.actual_country = country.name;
       }
+      this.hunterDispatch.capture(job, acceptedRow);
       if (output.paid_requests?.length) acceptedRow.paid_requests = output.paid_requests;
       if (output.web_usage && (job.batch || output.web_usage.web_extract_calls))
         acceptedRow.web_usage = output.web_usage;
@@ -1995,6 +1998,17 @@ export class BatchJobs {
             if (d && !j.skippedDomains.includes(d)) {
               j.skippedDomains.push(d);
               j.skipped++;
+              if (j.input.hunter_grades?.length && c.record_id) {
+                j.rows.push({
+                  result: 'duplicate',
+                  domain: domainKey(c.url),
+                  source_url: c.url,
+                  record_id: c.record_id,
+                  name: c.name || c.company_name,
+                  search_id: metric.id,
+                  target_country: market?.country,
+                });
+              }
             }
           }
           for (const c of found.candidates || []) {

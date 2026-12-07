@@ -33,12 +33,14 @@ export function HunterResearchModal({
   customer,
   onClose,
   onConfirmed,
+  initialJobId,
 }: {
   ids: string[];
   customer?: string;
   scope?: string;
   onClose: () => void;
   onConfirmed?: () => void;
+  initialJobId?: string;
 }) {
   const [history, setHistory] = useState<HunterHistory>();
   const [job, setJob] = useState<HunterJob>();
@@ -64,8 +66,11 @@ export function HunterResearchModal({
   }
 
   useEffect(() => {
-    void run(async () => setHistory(await hunter.history(customer)));
-  }, [customer]);
+    void run(async () => {
+      setHistory(await hunter.history(customer));
+      if (initialJobId) show(await hunter.detail(initialJobId));
+    });
+  }, [customer, initialJobId]);
   useEffect(() => {
     if (!pending || !job) return;
     let active = true;

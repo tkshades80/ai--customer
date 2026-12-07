@@ -189,6 +189,27 @@ export class HunterResearch {
     return JSON.parse(row.data);
   }
 
+  exists(id) {
+    return Boolean(
+      this.db
+        .prepare('SELECT 1 FROM hunter_contact_jobs WHERE scope=? AND id=?')
+        .get(this.scope, id),
+    );
+  }
+
+  summaries(ids) {
+    return new Map(
+      this.db
+        .prepare(
+          `SELECT id, json_extract(data,'$.items[0].status') AS status,
+        json_extract(data,'$.items[0].message') AS message
+      FROM hunter_contact_jobs WHERE scope=? AND id IN (SELECT value FROM json_each(?))`,
+        )
+        .all(this.scope, JSON.stringify(ids))
+        .map(({ id, status, message }) => [id, { status, message }]),
+    );
+  }
+
   list(customer) {
     return this.db
       .prepare(
@@ -220,7 +241,7 @@ export class HunterResearch {
       );
   }
 
-  submit(ids, scope) {
+  submit(ids, scope, id = randomUUID()) {
     if (scope !== undefined && scope !== this.scope)
       throw fail(409, '客户库已切换，请刷新客户页面后重试');
     if (!this.key()?.trim()) throw fail(409, '请先在 API 连接中配置 Hunter API Key');
@@ -235,7 +256,7 @@ export class HunterResearch {
       const lead = this.directory.lead(id);
       return { id, name: lead.name, website: lead.website || '', status: 'queued' };
     });
-    const job = { id: randomUUID(), created_at: new Date().toISOString(), items };
+    const job = { id, created_at: new Date().toISOString(), items };
     this.write(job);
     this.wake();
     return job;

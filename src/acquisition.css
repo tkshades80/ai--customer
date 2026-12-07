@@ -622,6 +622,29 @@
 .acq-summary-sending {
   color: var(--color-primary);
 }
+.acq-hunter-switch,
+.acq-hunter-grades label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.acq-hunter-switch {
+  margin-bottom: 12px;
+  font-weight: 600;
+}
+.acq-hunter-grades {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+}
+.acq-hunter-grades p {
+  flex-basis: 100%;
+  margin: 0;
+}
 .acq-followup-options {
   display: grid;
   gap: 10px;

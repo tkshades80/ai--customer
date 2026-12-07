@@ -81,6 +81,46 @@ try {
       await context.close();
       await app.close();
     }
+    const auto = await startHunterAcceptance(0, true, true);
+    const autoContext = await browser.newContext({ viewport, hasTouch: layout === '移动' });
+    try {
+      const page = await autoContext.newPage();
+      await page.goto(auto.url + '/automation');
+      const checkbox = page.getByRole('checkbox', { name: '用 Hunter 自动补查联系人' });
+      await checkbox.waitFor();
+      assert.equal(await checkbox.isChecked(), false);
+      await checkbox.check();
+      const scope = page.getByRole('group', { name: '适用评级' });
+      const aGrade = scope.getByRole('checkbox', { name: 'A 级' });
+      const bGrade = scope.getByRole('checkbox', { name: 'B 级' });
+      assert.equal(await aGrade.isChecked(), true);
+      assert.equal(await bGrade.isChecked(), false);
+      await bGrade.check();
+      await bGrade.uncheck();
+      await page.getByText('选择国家或地区', { exact: false }).first().click();
+      await page.getByRole('searchbox', { name: '搜索国家或地区' }).fill('Australia');
+      await page.getByRole('checkbox', { name: /澳大利亚.*Australia/i }).check();
+      await page.getByText('选择国家或地区', { exact: false }).first().click();
+      await page.getByRole('spinbutton', { name: '本次新增客户目标' }).fill('5');
+      await button(page, '开始获客').click();
+      await page.locator('summary').filter({ hasText: '本轮新增（5）' }).click();
+      await page.getByText(/Hunter · 已跳过 · 已有可通过商务邮箱联系/).waitFor();
+      await page.getByText(/Hunter · 已跳过 · 评级不在本任务补查范围/).waitFor();
+      await page.getByText(/Hunter · 查无目标联系人/).waitFor();
+      await page.getByText(/Hunter · 补查失败 · Hunter 额度不足/).waitFor();
+      const found = page.locator('.batch-company-reason', { hasText: '找到候选联系人' });
+      await found.getByRole('link', { name: '查看补查结果' }).click();
+      const hunter = page.getByRole('dialog', { name: '查找联系人 · Hunter' });
+      await hunter.getByText('Alex Reeves · Procurement Director', { exact: true }).waitFor();
+      await button(hunter, '预览联系人变更').click();
+      await button(hunter, '确认回填 3 项').click();
+      await hunter.getByRole('heading', { name: '批次已确认' }).waitFor();
+      assert.ok(await hunter.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      console.log(layout + '：获客开关、评级、跳过、查无结果、额度不足及回填通过');
+    } finally {
+      await autoContext.close();
+      await auto.close();
+    }
   }
 } finally {
   await browser.close();

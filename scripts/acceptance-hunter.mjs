@@ -13,6 +13,42 @@ const accounts = [
   { id: 'plain', company: 'Plain Shades', domain: 'plain.example.net', country: 'Canada' },
 ];
 
+const acquisitionAccounts = [
+  ...accounts.map((customer) => ({ ...customer, country: 'Australia', grade: 'A' })),
+  {
+    id: 'low',
+    company: 'Summit Shades',
+    domain: 'summit.example.net',
+    country: 'Australia',
+    grade: 'B',
+  },
+  {
+    id: 'quota',
+    company: 'Willow Awnings',
+    domain: 'willow.example.net',
+    country: 'Australia',
+    grade: 'A',
+  },
+  {
+    id: 'existing',
+    company: 'Existing Screens',
+    domain: 'existing.example.net',
+    country: 'Australia',
+    grade: 'A',
+  },
+];
+const fixtureRows = (customers) =>
+  customers.map(({ id, company, domain, country, grade }) => ({
+    record_id: id,
+    fields: {
+      公司名称: company,
+      企业官网: 'https://' + domain + '/',
+      国家: country,
+      企业经营产品: 'roller blinds',
+      初评结果: grade || 'B',
+    },
+  }));
+
 const pages = {
   'https://harbour.example.net/':
     '<footer><a href="/contact">Contact</a><a href="https://wa.me/61293744000">Company WhatsApp</a></footer>',
@@ -25,10 +61,21 @@ const pages = {
     '<article><h2>Customer Service</h2><a href="mailto:info@plain.example.net">info@plain.example.net</a></article>',
 };
 
-export async function startHunterAcceptance(port = 0, firstCoveFailure = true) {
+export async function startHunterAcceptance(
+  port = 0,
+  firstCoveFailure = true,
+  acquisition = false,
+) {
   const tmp = await mkdtemp(join(tmpdir(), 'hunter-acceptance-'));
   const env = {
     PORT: String(port),
+    ...(acquisition
+      ? {
+          TAVILY_API_KEY: 'fixture-search',
+          DEEPSEEK_API_KEY: 'fixture-model',
+          HUNTER_API_KEY: demoKey,
+        }
+      : {}),
     LEAD_LIBRARY_DB_PATH: join(tmp, 'customers.sqlite'),
     CONNECTIONS_PATH: join(tmp, 'connections.json'),
     BATCH_DB_PATH: join(tmp, 'jobs.sqlite'),
@@ -38,20 +85,71 @@ export async function startHunterAcceptance(port = 0, firstCoveFailure = true) {
   };
   seedCustomers(
     env,
-    accounts.map(({ id, company, domain, country }) => ({
-      record_id: id,
-      fields: {
-        公司名称: company,
-        企业官网: 'https://' + domain + '/',
-        国家: country,
-        企业经营产品: 'roller blinds',
-        初评结果: 'B',
-      },
-    })),
+    fixtureRows(acquisition ? acquisitionAccounts.filter(({ id }) => id === 'existing') : accounts),
   );
   const calls = [];
   const app = createApp({
     env,
+    ...(acquisition
+      ? {
+          nativeImpl: {
+            async discover() {
+              return {
+                candidates: acquisitionAccounts
+                  .filter(({ id }) => id !== 'existing')
+                  .map(({ domain }) => ({ source_url: 'https://' + domain + '/' })),
+                skipped_existing: [{ url: 'https://existing.example.net/', record_id: 'existing' }],
+              };
+            },
+            async research(_input, item) {
+              const account = acquisitionAccounts.find(({ domain }) => domain === item.domain);
+              if (!account || account.id === 'existing')
+                throw Error('Unexpected acquisition fixture candidate');
+              seedCustomers(env, fixtureRows([account]));
+              return {
+                新增: 1,
+                明细: [{ source_url: item.source_url, result: 'inserted', record_id: account.id }],
+                assessment: { grade: account.grade, score: 80, status: '优先开发' },
+                handoff: {
+                  identity_verified: true,
+                  ready: true,
+                  contact_verified: true,
+                  reasons: [],
+                },
+              };
+            },
+            status: async () => ({ settled: false }),
+            decorateLeads(data) {
+              return {
+                ...data,
+                leads: data.leads.map((lead) =>
+                  lead.id !== 'cove'
+                    ? lead
+                    : {
+                        ...lead,
+                        contactEvidence: [
+                          {
+                            kind: 'email',
+                            value: 'morgan@cove.example.net',
+                            source_url: 'https://cove.example.net/team',
+                            quote: 'Morgan Wilson — Head of Procurement — morgan@cove.example.net',
+                            responsibilities: [
+                              {
+                                name: 'Morgan Wilson',
+                                group: 'procurement',
+                                source_url: 'https://cove.example.net/team',
+                                original_title: 'Head of Procurement',
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                ),
+              };
+            },
+          },
+        }
+      : {}),
     brandingOptions: { discover: async () => ({ candidates: [] }) },
     readContactWebsite: async (url) => ({ html: pages[url.href] || '' }),
     fetchImpl: async (url, options) => {
@@ -67,6 +165,8 @@ export async function startHunterAcceptance(port = 0, firstCoveFailure = true) {
       const domain = url.searchParams.get('domain');
       calls.push(domain);
       await delay(100);
+      if (domain === 'willow.example.net' && calls.filter((value) => value === domain).length === 1)
+        return Response.json({ errors: [{ id: 'quota_exceeded' }] }, { status: 429 });
       if (domain === 'cove.example.net' && firstCoveFailure) {
         firstCoveFailure = false;
         return Response.json({ errors: [{ id: 'rate_limited' }] }, { status: 429 });
@@ -131,7 +231,12 @@ export async function startHunterAcceptance(port = 0, firstCoveFailure = true) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const app = await startHunterAcceptance(Number(process.argv[2] || 54973));
+  const acquisition = process.argv.includes('--acquisition');
+  const app = await startHunterAcceptance(
+    Number(process.argv[2] || (acquisition ? 54974 : 54973)),
+    true,
+    acquisition,
+  );
   console.log('Hunter 本地验收：' + app.url);
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {

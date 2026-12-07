@@ -1,4 +1,7 @@
+export type HunterGrade = 'A' | 'B' | 'C';
+
 export interface WorkflowInput {
+  hunter_grades?: HunterGrade[];
   auto_first_touch?: boolean;
   auto_follow_up?: boolean;
   query_mode?: 'auto';
@@ -77,6 +80,7 @@ export interface DiscoveryQuery {
   family?: string;
 }
 export interface IntegrationStatus {
+  hunterConfigured?: boolean;
   configured: boolean;
   provider?: 'native';
   nativeReady?: boolean;
@@ -204,6 +208,11 @@ export interface AcquisitionJob {
     collection_attempts?: WebsiteCollectionAttempt[];
     paid_requests?: AcquisitionPaidRequest[];
     web_usage?: { web_extract_calls: number; web_extract_credits?: number };
+    hunter?: {
+      status: 'queued' | 'skipped' | 'failed' | 'found' | 'no_result';
+      message?: string;
+      jobId?: string;
+    };
     assessment?: { grade?: string | null; score: number; status: string } | null;
     handoff?: {
       ready: boolean;

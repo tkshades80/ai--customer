@@ -30,6 +30,57 @@ const sharedEmail =
 const generalEmail =
   /^(?:info|contact|hello|office|enquir(?:y|ies)|inquir(?:y|ies)|general|reception|admin|help)(?:[\d._+-]|$)/i;
 
+export function hasNamedProcurementEmail(lead, owners) {
+  const available = (value) => {
+    const email = directoryChannel('email', value, lead.market)?.value;
+    return (
+      email &&
+      !sharedEmail.test(email.split('@')[0]) &&
+      !(lead.emailChecks || []).some(
+        (check) =>
+          check.value === email && ['company', 'mismatch', 'link_only'].includes(check.status),
+      )
+    );
+  };
+  if (
+    owners.some(
+      (owner) =>
+        owner.kind === 'person' &&
+        personName(owner.name) &&
+        owner.title &&
+        owner.channels.some(
+          (channel) =>
+            channel.type === 'email' &&
+            available(channel.value) &&
+            ((channel.confirmed && purchasing.test(owner.title)) ||
+              (owner.role === 'buyer' && departmentPurpose(channel.purpose) && !channel.exclusion)),
+        ),
+    )
+  )
+    return true;
+  return (lead.contactEvidence || []).some((entry) => {
+    if (
+      entry.kind !== 'email' ||
+      !entry.quote ||
+      !officialSource(entry.source_url, lead) ||
+      !available(entry.value)
+    )
+      return false;
+    const roles = entry.responsibilities || [];
+    return (
+      roles.length === 1 &&
+      roles.some(
+        (role) =>
+          role.group === 'procurement' &&
+          !role.inferred &&
+          personName(role.name || '') &&
+          role.original_title &&
+          officialSource(role.source_url, lead),
+      )
+    );
+  });
+}
+
 export function sourceLink(value) {
   const url = URL.parse(text(value, 2000));
   return url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
