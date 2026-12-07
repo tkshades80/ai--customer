@@ -58,11 +58,14 @@ export class ApiConnections {
     this.path = path;
     this.saved = {};
     this.mailTracking = null;
+    this.mailTrackingRecipients = null;
     if (path) {
       try {
         const stored = JSON.parse(readFileSync(path, 'utf8'));
         if (stored.mailTracking && typeof stored.mailTracking === 'object')
           this.mailTracking = stored.mailTracking;
+        if (Array.isArray(stored.mailTrackingRecipients?.addresses))
+          this.mailTrackingRecipients = stored.mailTrackingRecipients;
         for (const [key] of fields)
           if (typeof stored[key] === 'string') this.saved[key] = stored[key];
       } catch (error) {
@@ -168,11 +171,18 @@ export class ApiConnections {
     this.mailTracking = settings;
   }
 
-  persist(values, mailTracking) {
+  saveMailTrackingRecipients(recipients) {
+    this.persist(this.saved, this.mailTracking, recipients);
+    this.mailTrackingRecipients = recipients;
+  }
+
+  persist(values, mailTracking, mailTrackingRecipients = this.mailTrackingRecipients) {
     if (!this.path) return;
     mkdirSync(dirname(this.path), { recursive: true });
     const temporary = this.path + '.tmp';
-    const stored = mailTracking ? { ...values, mailTracking } : values;
+    const stored = { ...values };
+    if (mailTracking) stored.mailTracking = mailTracking;
+    if (mailTrackingRecipients) stored.mailTrackingRecipients = mailTrackingRecipients;
     writeFileSync(temporary, JSON.stringify(stored, null, 2), { mode: 0o600 });
     renameSync(temporary, this.path);
   }

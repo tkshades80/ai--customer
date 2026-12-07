@@ -1,15 +1,33 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  mailTrackingAllowlist,
-  mailTrackingError as fail,
-  publicHttps,
-} from './mail-tracking-settings.mjs';
+import { mailTrackingError as fail, publicHttps } from './mail-tracking-settings.mjs';
 import { signaturePlainTextHtml } from '../src/domain/mail-signature.mjs';
 
 const requestPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const errno = (message) => fail(409, message);
 const signalWait = 15 * 60000;
 const normalized = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+const addressPattern = /^[a-z0-9.!#$%&'*+/=?^_{|}~-]{1,64}@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
+function validAddress(address) {
+  if (address.length > 254 || !addressPattern.test(address)) return false;
+  const [local, domain] = address.split('@');
+  return (
+    !local.startsWith('.') &&
+    !local.endsWith('.') &&
+    !local.includes('..') &&
+    domain
+      .split('.')
+      .every((label) => label.length <= 63 && !label.startsWith('-') && !label.endsWith('-'))
+  );
+}
+const connectedAddresses = (mailboxes) => new Set(mailboxes.map(({ email }) => normalized(email)));
+const defaultRecipients = (env) =>
+  [
+    ...new Set(
+      String(env.EMAIL_TRACKING_TEST_RECIPIENTS || '')
+        .split(',')
+        .map(normalized),
+    ),
+  ].filter((address) => addressPattern.test(address));
 const isVerifiedSender = (value) =>
   value?.configured === true && value.smtpStatus === 'connected' && !value.paused;
 const stamp = (now) => new Date(now).toISOString();
@@ -50,12 +68,49 @@ export class MailTrackingVerification {
   options() {
     const env = this.flow.settings.environment(this.service.getEnv());
     const mailboxes = this.service.mailboxes.list();
-    const internal = new Set(mailboxes.map(({ email }) => normalized(email)));
     return {
       senders: mailboxes.filter(isVerifiedSender).map(({ id, email }) => ({ id, email })),
-      recipients: mailTrackingAllowlist(env).filter((address) => !internal.has(address)),
+      ...this.recipientOptions(mailboxes, env),
       target: publicHttps(env.EMAIL_TRACKING_TEST_TARGET ?? 'https://example.com/', false),
     };
+  }
+
+  recipientOptions(mailboxes, env) {
+    const saved = this.flow.settings.connections.mailTrackingRecipients;
+    const internal = connectedAddresses(mailboxes);
+    return {
+      recipientVersion: saved?.version ?? 0,
+      recipients: (saved?.addresses ?? defaultRecipients(env)).filter(
+        (address) => !internal.has(address),
+      ),
+    };
+  }
+
+  saveRecipients(input) {
+    const { connections } = this.flow.settings;
+    if (!connections.path) throw fail(503, '服务器尚未设置 API 连接配置文件');
+    if (!Array.isArray(input?.recipients) || !Number.isSafeInteger(input.recipientVersion))
+      throw fail(400, '受控收件地址列表格式不正确');
+    const saved = connections.mailTrackingRecipients;
+    const version = saved?.version ?? 0;
+    if (input.recipientVersion !== version)
+      throw errno('收件地址列表已更新，请取消后刷新状态，再重新编辑');
+    const internal = connectedAddresses(this.service.mailboxes.list());
+    const addresses = new Set();
+    const previous = new Set(
+      saved?.addresses ?? defaultRecipients(this.flow.settings.environment(this.service.getEnv())),
+    );
+    for (const [index, value] of input.recipients.entries()) {
+      const address = normalized(value);
+      if (!validAddress(address) && !previous.has(address))
+        throw fail(400, `第 ${index + 1} 个邮箱地址格式不正确`);
+      if (internal.has(address)) throw fail(400, `${address} 已接入邮件中心，不能作为受控收件地址`);
+      if (addresses.has(address)) throw fail(400, `${address} 已在受控收件地址列表中`);
+      addresses.add(address);
+    }
+    const recipients = [...addresses];
+    connections.saveMailTrackingRecipients({ version: version + 1, addresses: recipients });
+    return { recipientVersion: version + 1, recipients };
   }
 
   isVerification(box, input) {

@@ -1,5 +1,15 @@
 # 邮件中心与产品资料开发交接
 
+## 2026-12-07 受控收件地址管理（本地）
+
+从 `124c57e` 的回流集成分支开发。工作区管理员可在「API 连接 → 邮件回流 → 受控回流验证」的下拉框旁维护测试邮箱。默认列表、保存空列表、以及接入邮件中心后的过滤规则见[邮件回流配置](README.md#配置与验证)。
+
+本机验收入口为 [工作台](http://127.0.0.1:14592/) 和 [模拟收件箱](http://127.0.0.1:14592/acceptance/mailbox)。管理员使用 `admin / trade-admin-local`，普通账号使用 `writer / trade-writer-local`。使用 `npm run build`，再运行 `node scripts/preview-tracking-local.mjs --port 14592 --keep-settings` 可复现。设置保存在独立的 `.codex-tmp/preview-tracking/connections-14592.json`。SQLite 和模拟投递记录随验收服务重新生成。可加 `--reject-first` 复现替身明确拒收，再重试。
+
+Windows Edge 桌面 1440×900 与手机 390×844 从主导航进入页面。用 `verification-east@example.test` 和 `verification-south@example.test` 分别收取两封验证邮件，每封按自己的编号核对 1 次打开、1 次点击。移除原默认地址 `verification-north@example.test` 后它从下拉框消失。用 `SL01@connected.example` 模拟已接入邮件中心的邮箱，保存和发送均拒绝。专项回归还覆盖格式错误、大小写重复、并发保存、普通账号写入 403，以及重启后分别保留非空和空列表。替身不访问 SMTP，签名回调通过本机代理执行。用 `node --test tests/mail-tracking-settings.test.mjs tests/preview-tracking-integration.test.mjs` 复跑。
+
+设置读取在两个可选地址的同一口径下对比基线和候选。首次读取分别为 7.0 和 4.1 毫秒，各 21 次复测中位分别为 3.6 和 3.4 毫秒，最慢为 5.0 和 4.5 毫秒，响应为 653 和 674 字节。候选另有一个已接入地址作为过滤对照；设置读取使用本机配置及邮箱登记，未调用外部服务。
+
 ## 2026-12-06 总规格本机验收
 
 [#155](https://github.com/Johnx-w/AI-SDR/issues/155) 集成报价、原文审核与原邮件线程草稿。正式构建的本机入口、合成样例、各格式验收和复跑命令见[本机验收](../issue-155-local-acceptance.md)。隔离模型和 SMTP 下验收到待审草稿，本机候选待业务确认。
