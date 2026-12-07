@@ -271,7 +271,7 @@ async function addSender(h, id, product) {
   await h.mailboxes.verify(id);
 }
 
-test('获客自动首发使用各自的纯文本话术，第三个邮箱少一轮时等待配齐', async (t) => {
+test('获客自动首发使用各自的纯文本话术，缺少跟进话术时使用可用邮箱', async (t) => {
   const h = await smtpHarness(t);
   delete h.service.generator;
   const model = t.mock.fn(() => {
@@ -312,6 +312,7 @@ test('获客自动首发使用各自的纯文本话术，第三个邮箱少一�
     [
       ['sales@brand.example.org', 'info@shutter-buyer.example.org', 'PVC shutters introduction'],
       ['sales@roller.example.org', 'info@roller-buyer.example.org', 'roller blinds introduction'],
+      ['sales@brand.example.org', 'info@sheer-buyer.example.org', 'PVC shutters introduction'],
     ],
   );
   assert.equal(
@@ -330,12 +331,19 @@ test('获客自动首发使用各自的纯文本话术，第三个邮箱少一�
       { day: 7, template: { subject: '', body: 'May I send our sheer curtains overview?' } },
     ],
   });
+  await h.capture(job.id, buyer('another-sheer-buyer', 'sheer curtains'));
   await h.pump();
   assert.deepEqual(
     h.state.sent.map((m) => m.subject),
-    ['PVC shutters introduction', 'roller blinds introduction', 'sheer curtains introduction'],
+    [
+      'PVC shutters introduction',
+      'roller blinds introduction',
+      'PVC shutters introduction',
+      'sheer curtains introduction',
+    ],
   );
-  assert.equal(h.state.sent.at(-1).to, 'info@sheer-buyer.example.org');
+  assert.equal(h.state.sent.at(-1).to, 'info@another-sheer-buyer.example.org');
+  assert.equal(h.service.followUps.all().length, 8);
   assert.equal(model.mock.callCount(), 0);
 });
 
@@ -632,7 +640,10 @@ for (const kind of ['手动计划', '获客计划']) {
       ...pvc,
       steps: [...pvc.steps, step(10, 'Final PVC shutters note.')],
     });
-    const leads = [buyer('covered', 'PVC shutters'), buyer('outside', 'roller blinds')];
+    const leads = [
+      buyer('covered', 'PVC shutters'),
+      { ...buyer('outside', 'roller blinds'), ...(kind === '获客计划' && { email: '' }) },
+    ];
     if (kind === '手动计划') {
       h.state.leads.push(...leads);
       const plan = h.service.saveCampaign({
@@ -1110,7 +1121,7 @@ test('同轮新增产品与邮箱只接纳新客户，已跳过客户不恢复�
     const plan = h.plan();
     const first = h.create({}, plan.id);
     await h.capture(first.id, buyer('prepared'));
-    await h.capture(first.id, buyer('waiting', 'roller blinds'));
+    await h.capture(first.id, { ...buyer('waiting', 'roller blinds'), email: '' });
     await h.service.tick();
     await Promise.all([...h.service.preparing.values()]);
     const queued = h.service.deliveries(undefined, ['queued'])[0];
@@ -2048,3 +2059,70 @@ for (const newer of [false, true]) {
     }
   });
 }
+test('自动获客按业务备注分配邮箱，无明确产品时仍首发并在原线程安排第 3、7 天', async (t) => {
+  const h = await smtpHarness(t);
+  await addSender(h, 'other', 'roller blinds');
+  await h.mailboxes.save({ id: 'other', productIds: ['pvc', 'other'] });
+  for (const [id, note] of [
+    ['box', '负责窗帘成品经销商'],
+    ['other', '负责百叶零售门店'],
+  ]) {
+    await h.mailboxes.saveNote(id, { businessNote: note });
+    await sequenceSettings(h, id, {
+      ...(await sequenceSettings(h, id)),
+      firstTemplate: { subject: 'An introduction', body: 'We supply {{product}}.' },
+      steps: [3, 7].map((day) => ({
+        day,
+        template: { subject: '', body: 'Following up about {{product}}.' },
+      })),
+    });
+  }
+  const job = h.create({ auto_follow_up: true });
+  const leads = [
+    { ...buyer('curtain-dealer'), type: '窗帘成品经销商' },
+    { ...buyer('blind-retail'), type: '百叶零售门店' },
+    { ...buyer('no-product-match', 'window furnishings'), grade: '待核实', type: '窗帘成品经销商' },
+    { ...buyer('no-email'), email: '' },
+  ];
+  for (const lead of leads) {
+    await h.capture(job.id, lead);
+    await h.pump();
+  }
+  const first = new Map(
+    h.service.deliveries(undefined, ['accepted']).map((row) => [row.customerId, row]),
+  );
+  assert.deepEqual([...first].map(([id, row]) => [id, row.mailboxId]).sort(), [
+    ['blind-retail', 'other'],
+    ['curtain-dealer', 'box'],
+    ['no-product-match', 'box'],
+  ]);
+  assert.equal(first.get('no-product-match').candidate.introductoryFallback, true);
+  assert.equal(
+    h.service.deliveries(undefined, ['skipped']).some((row) => row.customerId === 'no-email'),
+    true,
+  );
+  for (const mail of first.values()) {
+    const tasks = h.service.followUps.all().filter((task) => task.firstId === mail.id);
+    assert.deepEqual(
+      tasks.map((task) => [task.mailboxId, Date.parse(task.dueAt) - Date.parse(mail.sentAt)]),
+      [
+        [mail.mailboxId, 3 * 86400000],
+        [mail.mailboxId, 7 * 86400000],
+      ],
+    );
+  }
+  for (const day of [3, 7]) {
+    h.state.now =
+      Math.max(...[...first.values()].map((mail) => Date.parse(mail.sentAt))) + day * 86400000;
+    for (let attempt = 0; attempt < 4; attempt++) await h.pump(10);
+  }
+  const followups = h.state.sent.slice(3);
+  assert.equal(followups.length, 6);
+  for (const mail of first.values()) {
+    const related = followups.filter((followup) => followup.inReplyTo === mail.messageId);
+    assert.equal(related.length, 2);
+    assert(
+      related.every((followup) => followup.to === mail.to && followup.from.address === mail.from),
+    );
+  }
+});

@@ -250,6 +250,9 @@ try {
   assert.deepEqual(configuration.productIds, [saleProduct.id]);
   for (const businessNote of ['周三交接客户', '']) {
     await card.getByRole('button', { name: '配置', exact: true }).click();
+    const editor = page.getByRole('dialog');
+    assert.equal(await editor.getByRole('heading', { name: '负责产品', exact: true }).count(), 0);
+    await editor.getByText('后续跟进沿用原发件邮箱。', { exact: false }).waitFor();
     await label('业务备注').fill(businessNote);
     const submitted = page.waitForRequest(
       (req) => req.method() !== 'GET' && req.url().includes('/outreach/mailboxes'),

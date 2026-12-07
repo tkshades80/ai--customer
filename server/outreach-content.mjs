@@ -411,6 +411,28 @@ function productMatch(product, evidence) {
   return matches[0] || null;
 }
 
+function routingTerms(value) {
+  const words =
+    text(value)
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/窗帘|布艺帘|\b(?:curtains?|drapery|drapes)\b/gu, ' curtain ')
+      .replace(/卷帘|\broller (?:blinds?|shades?)\b/gu, ' rollerblind ')
+      .replace(/横百叶|\bvenetian blinds?\b/gu, ' venetianblind ')
+      .replace(/透气窗|\bplantation shutters?\b/gu, ' plantationshutter ')
+      .match(/[a-z0-9]+|\p{Script=Han}+/gu) || [];
+  return new Set(
+    words.flatMap((word) => {
+      if (!/\p{Script=Han}/u.test(word)) return word.length > 2 ? [word.replace(/s$/u, '')] : [];
+      return Array.from({ length: Math.max(0, word.length - 1) }, (_, i) => word.slice(i, i + 2));
+    }),
+  );
+}
+
+function sharedRoutingTerms(left, right) {
+  return [...left].filter((term) => right.has(term)).length;
+}
+
 export function selectOutreachCandidates({
   leads = [],
   mailboxes = [],
@@ -447,6 +469,10 @@ export function selectOutreachCandidates({
   const senders = mailboxes.filter(
     (mailbox) => !selectedMailboxes.length || selectedMailboxes.includes(mailbox.id),
   );
+  const automatic = !!campaign.acquisitionSource;
+  const senderNotes = new Map(
+    senders.map((mailbox) => [mailbox.id, routingTerms(mailbox.businessNote)]),
+  );
   const allocated = new Map();
   const workload = (mailbox) => {
     const existing = mailbox.workload === undefined ? 0 : mailbox.workload;
@@ -477,11 +503,14 @@ export function selectOutreachCandidates({
       blocked.push({ ...base, reasonCode, reason, leadSnapshot: lead });
     const grades = array(campaign.filters?.grades);
     if (grades.length && !grades.includes(lead.grade)) continue;
-    if (lead.matchLevel === '不匹配' || ['待核实', '待补全', '暂不开发'].includes(lead.grade)) {
+    if (
+      lead.grade === '暂不开发' ||
+      (!automatic && (lead.matchLevel === '不匹配' || ['待核实', '待补全'].includes(lead.grade)))
+    ) {
       reject('match_unverified', '客户匹配依据待核实或已明确不匹配，暂缓自动首封');
       continue;
     }
-    if (assessmentSummaryFields(raw.assessment)['待确认事项']) {
+    if (!automatic && assessmentSummaryFields(raw.assessment)['待确认事项']) {
       reject('assessment_conflict', '客户经营事实仍有冲突，暂缓自动首封');
       continue;
     }
@@ -538,6 +567,7 @@ export function selectOutreachCandidates({
       continue;
     }
     const matches = [];
+    const alternatives = [];
     let missingScope = false;
     for (const product of availableProducts) {
       if (assignment && assignment.productId !== product.id) continue;
@@ -550,14 +580,14 @@ export function selectOutreachCandidates({
       )
         continue;
       const match = productMatch(product, lead.evidence);
-      if (!match) continue;
+      if (!match && !automatic) continue;
       if (!eligibleOutreachFacts(product, campaign, now).length) {
-        missingScope = true;
+        missingScope ||= !!match;
         continue;
       }
-      matches.push({ product, match });
+      (match ? matches : alternatives).push({ product, match });
     }
-    if (!matches.length) {
+    if (!matches.length && !alternatives.length) {
       reject(
         missingScope ? 'product_scope_unconfirmed' : 'product_match_unconfirmed',
         missingScope
@@ -566,18 +596,16 @@ export function selectOutreachCandidates({
       );
       continue;
     }
-    // Evidence selects the product before workload is considered. A sender may
-    // represent only its explicitly assigned products; capacity cannot change
-    // the product or move a customer to an unrelated business identity.
     matches.sort(
       (a, b) => b.match.score - a.match.score || a.product.id.localeCompare(b.product.id),
     );
-    const chosen = matches[0];
-    const permittedSenders = senders.filter(
-      (mailbox) =>
-        array(mailbox.productIds).includes(chosen.product.id) &&
-        siteAllowsProduct(chosen.product, mailbox) &&
-        (!assignment || assignment.mailboxId === mailbox.id),
+    const choices = automatic ? [...matches, ...alternatives] : matches.slice(0, 1);
+    const permits = (mailbox, product) =>
+      array(mailbox.productIds).includes(product.id) &&
+      siteAllowsProduct(product, mailbox) &&
+      (!assignment || assignment.mailboxId === mailbox.id);
+    const permittedSenders = senders.filter((mailbox) =>
+      choices.some(({ product }) => permits(mailbox, product)),
     );
     if (!permittedSenders.length) {
       reject('mailbox_product_unassigned', '计划中尚无获准介绍该产品的发件邮箱');
@@ -609,17 +637,44 @@ export function selectOutreachCandidates({
         previewOnly ||
         (Number.isSafeInteger(mailbox.dailyLimit) && mailbox.dailyLimit > workload(mailbox)),
     );
-    availableSenders.sort(
-      (a, b) =>
-        workload(a) - workload(b) ||
-        text(a.email).toLowerCase().localeCompare(text(b.email).toLowerCase()) ||
-        a.id.localeCompare(b.id),
-    );
-    const mailbox = availableSenders[0];
-    if (!mailbox) {
-      reject('mailbox_capacity_exhausted', '该产品对应邮箱的当日额度已用完或已分配给待发邮件');
+    if (!availableSenders.length) {
+      reject('mailbox_capacity_exhausted', '可用发件邮箱的当日额度已用完或已分配给待发邮件');
       continue;
     }
+    const candidateOptions = availableSenders.flatMap((mailbox) =>
+      choices
+        .filter(({ product }) => permits(mailbox, product))
+        .map((choice) => ({ ...choice, mailbox })),
+    );
+    if (automatic) {
+      const context = routingTerms(
+        [lead.type, ...lead.evidence.flatMap((entry) => [entry.value, entry.quote])].join(' '),
+      );
+      for (const option of candidateOptions) {
+        const { mailbox, product, match } = option;
+        const productTerms = routingTerms(
+          [product.name, product.englishName, ...array(product.aliases)].join(' '),
+        );
+        const note = senderNotes.get(mailbox.id);
+        option.noteScore =
+          sharedRoutingTerms(note, context) +
+          Number(!!match) * sharedRoutingTerms(note, productTerms);
+        option.productScore = sharedRoutingTerms(productTerms, context);
+      }
+    }
+    candidateOptions.sort(
+      (a, b) =>
+        Number(!!b.match) - Number(!!a.match) ||
+        (b.noteScore || 0) - (a.noteScore || 0) ||
+        (b.match?.score || 0) - (a.match?.score || 0) ||
+        (b.productScore || 0) - (a.productScore || 0) ||
+        workload(a.mailbox) - workload(b.mailbox) ||
+        text(a.mailbox.email).toLowerCase().localeCompare(text(b.mailbox.email).toLowerCase()) ||
+        a.mailbox.id.localeCompare(b.mailbox.id) ||
+        a.product.id.localeCompare(b.product.id),
+    );
+    const chosen = candidateOptions[0];
+    const { mailbox } = chosen;
     base.mailboxId = mailbox.id;
     allocated.set(mailbox.id, (allocated.get(mailbox.id) || 0) + 1);
     selectedIds.add(lead.customerId);
@@ -630,17 +685,22 @@ export function selectOutreachCandidates({
       productId: chosen.product.id,
       productVersion: chosen.product.version,
       materialVersion: outreachMaterialVersion(chosen.product, campaign, now),
-      evidence: [
-        chosen.match.evidence,
-        ...lead.evidence
-          .filter(
-            (entry) =>
-              entry.id !== chosen.match.evidence.id && productMatch(chosen.product, [entry]),
-          )
-          .slice(0, 2),
-      ],
+      evidence: chosen.match
+        ? [
+            chosen.match.evidence,
+            ...lead.evidence
+              .filter(
+                (entry) =>
+                  entry.id !== chosen.match.evidence.id && productMatch(chosen.product, [entry]),
+              )
+              .slice(0, 2),
+          ]
+        : lead.evidence.slice(0, 3),
       contactEvidence: contactResult.contact,
-      matchReason: `客户官网记录“${chosen.match.evidence.value}”，匹配${chosen.product.name}（${{ finished: '成品', materials: '材料配件', samples: '样本展示' }[chosen.product.direction] || chosen.product.direction}）；由获准介绍该产品的${mailbox.email}发送`,
+      ...(automatic && !chosen.match && { introductoryFallback: true }),
+      matchReason: chosen.match
+        ? `客户官网记录“${chosen.match.evidence.value}”，匹配${chosen.product.name}；由${mailbox.email}发送`
+        : `客户资料暂无明确产品匹配；由${mailbox.email}介绍本品牌的${chosen.product.name}`,
       leadSnapshot: lead,
     });
   }
@@ -869,6 +929,9 @@ export function createOutreachGenerator({ env = {}, fetchImpl = fetch } = {}) {
           role: 'system',
           content:
             writerPolicy +
+            (candidate.introductoryFallback
+              ? '\nWrite a general supplier introduction. Do not infer that the customer sells, manufactures or needs this product.'
+              : '') +
             '\nWrite all email fields in output_language. Keep custom field format and step instructions. The operator’s language does not set the email language.' +
             (template ? '\nGenerate only the fields in the response schema.' : '') +
             (custom.length ? personalizationPolicy : ''),

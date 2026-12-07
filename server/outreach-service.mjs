@@ -1139,7 +1139,7 @@ export class OutreachService {
     const identityValues = (keys) =>
       [...keys].map((key) => key.replace(/^(company|domain|email):/, ''));
     const policy = this.followUps.policy();
-    const mailboxes = this.mailboxes.list().map((m) => ({
+    const mailboxes = this.mailboxes.list({ withBusinessNote: !!c.acquisitionSource }).map((m) => ({
       ...m,
       sequenceReady: sequenceReady(policy, m),
       workload: history.filter(
