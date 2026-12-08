@@ -188,6 +188,7 @@ export interface FollowupTaskSummary {
   mailboxId: string;
   step: number | null;
   day?: number;
+  recovery?: boolean;
   reason?: string;
   campaignId: string;
   campaignName: string;
@@ -214,6 +215,7 @@ export interface FollowupTaskPage {
 }
 export interface FollowupTaskDetail {
   thread?: string;
+  originalMailboxId?: string;
   day?: number;
   instruction?: string;
   policyRevision?: number;

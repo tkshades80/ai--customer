@@ -680,41 +680,46 @@ for (const kind of ['手动计划', '获客计划']) {
 }
 
 for (const action of ['单次暂停', '单次取消', '计划暂停', '关闭首发', '关闭计划']) {
-  test(`A06 SMTP连接准备期间${action}，尚未提交的邮件必须停止`, { timeout: 5000 }, async (t) => {
-    const h = await smtpHarness(t);
-    const plan = ['单次暂停', '单次取消'].includes(action) ? null : h.plan();
-    const job = h.create({}, plan?.id);
-    await h.capture(job.id, buyer('before-smtp'));
-    await h.service.tick();
-    await Promise.all([...h.service.preparing.values()]);
-    const entered = Promise.withResolvers(),
-      release = Promise.withResolvers();
-    h.state.beforeTransport = async () => {
-      entered.resolve();
-      await release.promise;
-    };
-    const sending = h.service.tick();
-    try {
-      await entered.promise;
-      if (action === '单次暂停') h.jobs.controlOutreach(job.id, false);
-      if (action === '单次取消') h.jobs.cancelOutreach(job.id, true);
-      if (action === '计划暂停') h.plans.control(plan.id, 'pause');
-      if (action === '关闭首发') h.plans.controlOutreach(plan.id, false);
-      if (action === '关闭计划') h.plans.control(plan.id, 'close');
-    } finally {
-      release.resolve();
-      await sending;
-    }
-    assert.equal(h.state.sent.length, 0);
-    assert.equal(h.service.deliveries(undefined, ['accepted', 'unknown']).length, 0);
-    assert.equal(h.mailboxes.get('box').paused, false, '获客暂停不是邮箱故障');
-    h.state.beforeTransport = null;
-    if (action === '单次暂停') h.jobs.controlOutreach(job.id, true);
-    if (action === '计划暂停') h.plans.control(plan.id, 'resume');
-    if (action === '关闭首发') h.plans.controlOutreach(plan.id, true);
-    await h.pump();
-    assert.equal(h.state.sent.length, ['单次取消', '关闭计划'].includes(action) ? 0 : 1);
-  });
+  test(
+    `A06 SMTP连接准备期间${action}，按独立发信授权决定是否提交`,
+    { timeout: 5000 },
+    async (t) => {
+      const h = await smtpHarness(t);
+      const plan = ['单次暂停', '单次取消'].includes(action) ? null : h.plan();
+      const job = h.create({}, plan?.id);
+      await h.capture(job.id, buyer('before-smtp'));
+      await h.service.tick();
+      await Promise.all([...h.service.preparing.values()]);
+      const entered = Promise.withResolvers(),
+        release = Promise.withResolvers();
+      h.state.beforeTransport = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const sending = h.service.tick();
+      try {
+        await entered.promise;
+        if (action === '单次暂停') h.jobs.controlOutreach(job.id, false);
+        if (action === '单次取消') h.jobs.cancelOutreach(job.id, true);
+        if (action === '计划暂停') h.plans.control(plan.id, 'pause');
+        if (action === '关闭首发') h.plans.controlOutreach(plan.id, false);
+        if (action === '关闭计划') h.plans.control(plan.id, 'close');
+      } finally {
+        release.resolve();
+        await sending;
+      }
+      const submitted = action === '计划暂停' ? 1 : 0;
+      assert.equal(h.state.sent.length, submitted);
+      assert.equal(h.service.deliveries(undefined, ['accepted', 'unknown']).length, submitted);
+      assert.equal(h.mailboxes.get('box').paused, false, '获客暂停不是邮箱故障');
+      h.state.beforeTransport = null;
+      if (action === '单次暂停') h.jobs.controlOutreach(job.id, true);
+      if (action === '计划暂停') h.plans.control(plan.id, 'resume');
+      if (action === '关闭首发') h.plans.controlOutreach(plan.id, true);
+      await h.pump();
+      assert.equal(h.state.sent.length, ['单次取消', '关闭计划'].includes(action) ? 0 : 1);
+    },
+  );
 }
 
 test('A07 已提交SMTP后关闭获客计划，保留首封结果并停止下一封', { timeout: 5000 }, async (t) => {
@@ -1188,21 +1193,27 @@ test('同轮新增产品与邮箱只接纳新客户，已跳过客户不恢复�
   }
 });
 
-test('暂停与关闭获客计划阻止待发邮件；恢复时重新检查最新客户状态', async () => {
+test('暂停获客计划后仍发送已入库且符合条件的客户，关闭计划阻止待发邮件', async () => {
   const h = harness();
   try {
     const plan = h.plan();
     const job = h.create({}, plan.id);
-    await h.capture(job.id, buyer('paused-customer'));
+    await h.capture(job.id, buyer('paused-eligible'));
+    await h.capture(job.id, buyer('paused-replied'));
+    h.state.leads.push(buyer('not-in-this-source'));
     await h.service.tick();
     await Promise.all([...h.service.preparing.values()]);
     h.plans.control(plan.id, 'pause');
+    h.state.leads.find((lead) => lead.id === 'paused-replied').status = '已回复';
     await h.pump();
-    assert.equal(h.state.sent.length, 0);
-    h.state.leads[0].status = '已回复';
-    h.plans.control(plan.id, 'resume');
-    await h.pump();
-    assert.equal(h.state.sent.length, 0);
+    assert.deepEqual(
+      h.state.sent.map((mail) => mail.to),
+      ['info@paused-eligible.example.org'],
+    );
+    assert.equal(
+      h.service.deliveries(undefined, ['accepted'])[0].acquisitionPausedAtSubmission,
+      true,
+    );
     assert.ok(h.service.deliveries().some((row) => row.status === 'skipped'));
     h.plans.control(plan.id, 'close');
     await h.pump();
@@ -1211,6 +1222,28 @@ test('暂停与关闭获客计划阻止待发邮件；恢复时重新检查最�
   } finally {
     await h.close();
   }
+});
+
+test('普通单次获客暂停保留已入库首发，显式暂停首发仍拦截另一轮', async (t) => {
+  const h = harness();
+  t.after(() => h.close());
+  const first = h.create();
+  await h.capture(first.id, buyer('manual-pause-customer'));
+  h.jobs.pause(first.id);
+  await h.pump();
+  assert.equal(h.jobs.get(first.id).manualPaused, true);
+  assert.deepEqual(
+    h.state.sent.map((mail) => mail.to),
+    ['info@manual-pause-customer.example.org'],
+  );
+  h.jobs.finish(h.jobs.get(first.id), 'stopped');
+  const second = h.create();
+  await h.capture(second.id, buyer('mail-paused-customer'));
+  h.jobs.controlOutreach(second.id, false);
+  h.jobs.pause(second.id);
+  await h.pump();
+  assert.equal(h.jobs.get(second.id).autoFirstTouchPaused, true);
+  assert.equal(h.state.sent.length, 1);
 });
 
 test('关闭获客计划恢复后重新核对未发客户，不重复首发或恢复永久取消的单次首发', async () => {
@@ -1667,7 +1700,7 @@ test('自动获客首发与跟进只在当前步骤需要 AI 时调用，真人�
   assert.equal(calls.length, 2);
 });
 
-test('定时获客自然换轮仍按原首封的自定义日期同线程跟进，定时计划暂停时暂缓', async () => {
+test('定时获客自然换轮或暂停后，仍按原首封的自定义日期同线程跟进', async () => {
   const h = harness();
   try {
     const plan = h.plan();
@@ -1692,10 +1725,6 @@ test('定时获客自然换轮仍按原首封的自定义日期同线程跟进�
     h.plans.control(plan.id, 'pause');
     h.state.now = Date.parse(sent.sentAt) + 2 * 86400000;
     await h.pump(0);
-    assert.equal(h.state.sent.length, 1);
-    assert.equal(h.service.followUps.pending().length, 1);
-    h.plans.control(plan.id, 'resume');
-    await h.pump(60);
     assert.equal(h.state.sent.length, 2, JSON.stringify(h.service.followUps.all()));
     assert.equal(h.state.sent[1].inReplyTo, sent.messageId);
     const frozen = h.service.followUps.policy(sent.sequencePolicyRevision);

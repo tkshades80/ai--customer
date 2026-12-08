@@ -750,8 +750,11 @@ export function createApp({
         }
         if (url.pathname.startsWith('/api/v1/outreach/')) {
           let canViewVerification = false;
-          if (url.pathname.startsWith('/api/v1/outreach/mail-return')) {
-            await mailTracking.ready;
+          if (
+            url.pathname.startsWith('/api/v1/outreach/mail-return') ||
+            url.pathname === '/api/v1/outreach/followup-recovery'
+          ) {
+            if (url.pathname.startsWith('/api/v1/outreach/mail-return')) await mailTracking.ready;
             try {
               mailTrackingAdmin(env, request);
               canViewVerification = true;

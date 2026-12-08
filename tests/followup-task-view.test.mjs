@@ -119,10 +119,19 @@ test('追信任务按业务来源分页，详情核对客户、原会话和邮�
       deliveryStatus: 'received',
     });
   }
-  task('north-next', north, { step: 2 });
+  task('north-next', north, {
+    step: 2,
+    recoveryBatch: 'north-history-preview',
+    dueAt: '2026-11-25T10:00:00.000Z',
+  });
   const list = await read();
+  assert.equal(list.value.total, 10);
+  assert.deepEqual(
+    list.value.items.filter((row) => row.status === 'cancelled'),
+    [],
+  );
   assert.deepEqual(list.value.counts, {
-    all: 12,
+    all: 10,
     upcoming: 1,
     review: 3,
     responded: 1,
@@ -144,6 +153,19 @@ test('追信任务按业务来源分页，详情核对客户、原会话和邮�
   assert.deepEqual(
     (await read('?customerId=north&q=NORTH')).value.items.map((t) => t.id),
     ['north-next', 'north-sent', 'candidate-first-north'],
+  );
+  assert.deepEqual(
+    (await read('?customerId=south&q=SOUTH')).value.items.map((row) => row.id),
+    ['south-review', 'candidate-first-south'],
+  );
+  assert.equal((await read('?customerId=empty')).value.total, 0);
+  assert.deepEqual(
+    (await read('?queue=responded&customerId=south')).value.items.map((row) => row.id),
+    ['south-stopped'],
+  );
+  assert.deepEqual(
+    (await read('?customerId=south&task=task_south-not-reply')).value.items.map((row) => row.id),
+    ['south-not-reply'],
   );
   for (const id of ['quiet', 'west']) {
     const scoped = (await read('?customerId=' + id)).value;
@@ -238,6 +260,10 @@ test('追信任务按业务来源分页，详情核对客户、原会话和邮�
   );
   assert.equal((await fetch(base + '/foreign')).status, 404);
   for (let i = 0; i < 1203; i++) task('bulk-' + i, north, { bodyText: 'x'.repeat(8192) });
+  const lastDefaultPage = (await read('?page=49')).value;
+  assert.equal(lastDefaultPage.total, 1213);
+  assert.equal(lastDefaultPage.page, 49);
+  assert.equal(lastDefaultPage.items.length, 13);
   const times = [];
   const firstPage = await read('?customerId=north&queue=upcoming');
   assert.equal(firstPage.value.items.length, 25);
@@ -359,11 +385,26 @@ test('追信任务按业务来源分页，详情核对客户、原会话和邮�
         await page.locator('#root[data-interactive]').waitFor({ state: 'attached' });
         await page.getByRole('tab', { name: '跟进任务', exact: true }).click();
         await page.waitForURL((url) => url.searchParams.get('tab') === 'followups');
+        const rows = page.locator('.followup-row');
+        await page.getByLabel('状态', { exact: true }).selectOption('scheduled');
+        await rows
+          .filter({ hasText: 'north@buyer.example' })
+          .getByText('第一封跟进发出后满 7 天', { exact: true })
+          .first()
+          .waitFor();
+        await page.getByLabel('状态', { exact: true }).selectOption('all');
+        await page.getByRole('searchbox', { name: '搜索客户、邮箱或计划' }).fill('south');
+        await page.getByRole('button', { name: '搜索', exact: true }).click();
+        await page.waitForURL((url) => url.searchParams.get('q') === 'south');
+        await rows.filter({ hasText: 'south@buyer.example' }).first().waitFor();
+        assert.equal(await rows.count(), 2);
+        assert.equal(await rows.locator('.followup-status.cancelled').count(), 0);
+        await page.getByLabel('状态', { exact: true }).selectOption('responded');
+        await rows.filter({ hasText: '回信后停止' }).waitFor();
         await page.getByLabel('状态', { exact: true }).selectOption('completed');
         await page.getByRole('searchbox', { name: '搜索客户、邮箱或计划' }).fill('north');
         await page.getByRole('button', { name: '搜索', exact: true }).click();
         await page.waitForURL((url) => url.searchParams.get('q') === 'north');
-        const rows = page.locator('.followup-row');
         const waitForRowCount = (count) =>
           page.waitForFunction(
             (n) => document.querySelectorAll('.followup-row').length === n,

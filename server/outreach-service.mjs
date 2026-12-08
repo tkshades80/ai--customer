@@ -765,18 +765,22 @@ export class OutreachService {
       }
     }
   }
+  acquisitionSource(campaign) {
+    if (!campaign.acquisitionSource) return;
+    return this.acquisitionSources().find(
+      (source) =>
+        source.jobId === campaign.acquisitionSource.jobId &&
+        (source.generation || 0) === (campaign.acquisitionSource.generation || 0) &&
+        source.scope === this.getScope(),
+    );
+  }
   acquisitionAllowed(campaign, followUp = false) {
     if (campaign.deleteRequestedAt) return false;
+    if (!campaign.acquisitionSource) return true;
+    const source = this.acquisitionSource(campaign);
     return (
-      !campaign.acquisitionSource ||
-      this.acquisitionSources().some(
-        (source) =>
-          source.jobId === campaign.acquisitionSource.jobId &&
-          (source.generation || 0) === (campaign.acquisitionSource.generation || 0) &&
-          source.scope === this.getScope() &&
-          (source.status === 'active' ||
-            (followUp && source.status === 'completed' && source.followUpsAllowed)),
-      )
+      source?.status === 'active' ||
+      (followUp && source?.status === 'completed' && source.followUpsAllowed)
     );
   }
   followUpSenders() {
@@ -2167,6 +2171,8 @@ export class OutreachService {
             // Freeze the policy immediately before SMTP handoff, after transport setup.
             this.transaction(() => {
               pending.submittedAt = iso(this.now);
+              if (this.acquisitionSource(campaign)?.acquisitionPaused)
+                pending.acquisitionPausedAtSubmission = true;
               pending.followUpAtSubmission =
                 campaign.mode === 'production' && campaign.followUpEnabled === true;
               if (pending.followUpAtSubmission)

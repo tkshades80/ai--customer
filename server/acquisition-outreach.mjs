@@ -18,8 +18,10 @@ export function acquisitionOutreachSources(jobs, plans) {
       job.autoFirstTouchCancelled || (job.scheduleId && (!plan || plan.status === 'closed'));
     const paused =
       job.autoFirstTouchPaused ||
-      (job.manualPaused && (!job.scheduleId || job.sourcePause?.outreachPlanId)) ||
-      (plan && (plan.status === 'paused' || !plan.input.auto_first_touch));
+      (job.manualPaused && job.sourcePause?.outreachPlanId) ||
+      (plan &&
+        (!plan.input.auto_first_touch ||
+          (plan.status === 'paused' && plan.sourcePause?.outreachPlanId)));
     const superseded = plan?.lastJobId && plan.lastJobId !== job.id;
     const created = new Date(job.createdAt);
     const status = cancelled
@@ -37,6 +39,7 @@ export function acquisitionOutreachSources(jobs, plans) {
       scope: job.scope,
       name: `${plan?.name || '立即获客'} · ${Number.isNaN(created.getTime()) ? created.toString() : firstTouchDate.format(created)} · 自动首发`,
       status,
+      acquisitionPaused: !!(job.manualPaused || plan?.status === 'paused'),
       followUpsAllowed: !cancelled && !paused,
       roundId: job.id,
       customerIds: [...new Set(job.customerIds)],

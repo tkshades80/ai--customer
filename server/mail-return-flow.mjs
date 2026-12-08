@@ -101,7 +101,7 @@ const followup = `SELECT 'followup',f.id,f.data->>'mailboxId',f.data->>'from',f.
  FROM outreach_followups f INDEXED BY mail_return_followup_sent JOIN outreach_deliveries d ON d.id=f.data->>'firstId'
  JOIN outreach_campaigns c ON c.id=d.campaign_id AND c.id=f.data->>'campaignId'
  WHERE f.state IN ('accepted','bounced') AND d.state='accepted' AND c.data->>'scope'=$scope
- AND c.data->>'mode'='production' AND f.data->>'mailboxId'=d.data->>'mailboxId'
+ AND c.data->>'mode'='production' AND coalesce(f.data->>'originalMailboxId', f.data->>'mailboxId')=d.data->>'mailboxId'
  AND f.data->>'customerId'=d.data->>'customerId'
  AND json_extract(f.data,'$.sentAt') >= $from AND json_extract(f.data,'$.sentAt') < $to`;
 const replies = `SELECT o.data->>'origin',o.data->>'id',o.data->>'mailboxId',o.data->>'from',

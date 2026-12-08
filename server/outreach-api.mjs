@@ -12,6 +12,7 @@ import {
   previewSample,
 } from './outreach-template-preview.mjs';
 import { mailboxSequencePolicy, saveSequencePolicy } from './outreach-sequence-policy.mjs';
+import { recoverHistoricalFollowups, recoveryReport } from './outreach-followup-recovery.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -45,6 +46,13 @@ export async function handleOutreach({
 }) {
   const path = url.pathname.slice('/api/v1/outreach'.length),
     method = request.method;
+  if (path === '/followup-recovery' && ['GET', 'POST'].includes(method)) {
+    if (!canViewVerification) throw fail(403, '只有工作区管理员可以处理历史追信');
+    if (method === 'POST') return recoverHistoricalFollowups(service, await readJson(request));
+    const batch = url.searchParams.get('batch') || '';
+    if (!/^[\w-]{8,80}$/u.test(batch)) throw fail(400, '请提供批次编号');
+    return recoveryReport(service, batch);
+  }
   if (path === '/sequence-policy/preview-options' && method === 'GET')
     return previewOptions(service);
   if (path === '/sequence-policy/sample' && method === 'GET')

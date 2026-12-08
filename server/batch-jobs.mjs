@@ -1497,8 +1497,6 @@ export class BatchJobs {
         }
       }
       job.manualPaused = false;
-      if (!job.sourcePause?.outreachPlanId || job.input.auto_first_touch)
-        job.autoFirstTouchPaused = false;
       job.sourceResumeRevision = revision;
       job.sourceControlRevision = revision + 1;
       this.save(job, { outreachControl: true });
@@ -1638,7 +1636,7 @@ export class BatchJobs {
       job.sourcePause = { outreachPlanId, reason };
     job.sourceControlRevision = (job.sourceControlRevision || 0) + 1;
     if (disableFirstTouch) job.input.auto_first_touch = false;
-    if (disableFirstTouch || !job.scheduleId) job.autoFirstTouchPaused = true;
+    if (disableFirstTouch) job.autoFirstTouchPaused = true;
     this.save(job, { outreachControl: true });
     this.collecting.get(id)?.abort();
     this.onOutreachChange();

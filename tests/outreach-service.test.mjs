@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { previewOutreachTemplate } from '../server/outreach-template-preview.mjs';
 import { OutreachService } from '../server/outreach-service.mjs';
+import { OutreachMailboxError } from '../server/outreach-mailboxes.mjs';
+import { createApp } from '../server/app.mjs';
 import { createOutreachGenerator, eligibleOutreachFacts } from '../server/outreach-content.mjs';
 import { saveSequencePolicy } from '../server/outreach-sequence-policy.mjs';
 import { defaultTemplate } from '../src/domain/sequence-email.mjs';
@@ -1693,6 +1695,149 @@ function addResponse(
     occurredAt: new Date(h.state.clock).toISOString(),
   });
 }
+
+test('历史补发从业务接口分两次执行，备用邮箱、已回复对照和七天门槛均生效', async (t) => {
+  const h = await followUpHarness();
+  t.after(() => h.service.close());
+  const [original, fallbackSource, excludedSource] = h.boxes;
+  const confirmed = [];
+  for (const box of [fallbackSource, excludedSource]) {
+    h.state.clock += 1000;
+    h.state.leads = [buyer(box.id + '-history')];
+    const plan = await prepare(h, { mailboxIds: [box.id], targetCount: 1, followUpEnabled: true });
+    h.service.activate(plan.id, plan.revision);
+    await h.service.tick();
+    confirmed.push(h.service.deliveries(plan.id, ['accepted'])[0]);
+  }
+  addResponse({ ...h, first: confirmed[1], boxes: [excludedSource] });
+  h.service.putCampaign({ ...h.service.campaign(h.campaign.id), status: 'paused' });
+  fallbackSource.smtpStatus = 'failed';
+  const synced = [];
+  h.service.mailboxes.readMailbox = async (id) => {
+    synced.push(id);
+    return { folders: [], hasMore: false };
+  };
+  h.state.clock += 10 * 86400000;
+  const headers = {
+    'content-type': 'application/json',
+    'x-shadeflow-user': 'operator',
+    'x-shadeflow-gateway': 'followup-test-token',
+  };
+  const env = {
+    MAIL_TRACKING_ADMIN_USERS: 'operator',
+    SOCIAL_GATEWAY_TOKEN: headers['x-shadeflow-gateway'],
+  };
+  const app = createApp({ env, outreachServiceFactory: () => h.service });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => app.close(resolve)));
+  const url = 'http://127.0.0.1:' + app.address().port + '/api/v1/outreach/followup-recovery';
+  const input = { batch: 'historical-2026', cutoff: new Date(h.state.clock).toISOString() };
+  const submit = (data, auth = headers) =>
+    fetch(url, { method: 'POST', headers: auth, body: JSON.stringify(data) });
+  assert.equal((await submit(input, { 'content-type': 'application/json' })).status, 403);
+  const preview = await (await submit(input)).json();
+  assert.equal(preview.inspected, 3);
+  assert.equal(preview.initial, 2, JSON.stringify(preview));
+  assert.equal(preview.later, 2);
+  assert.equal(h.deliveries.length, 3);
+  assert.equal((await submit({ ...input, approval: 'stale' })).status, 409);
+  const request = { ...input, approval: preview.approval };
+  const queued = await (await submit(request)).json();
+  assert.equal(queued.items, 4);
+  assert.equal((await (await submit(request)).json()).items, 4);
+  for (let i = 0; i < 2; i++) {
+    await h.service.tick();
+    h.state.clock += 31000;
+  }
+  assert.equal(h.deliveries.length, 5, JSON.stringify(h.service.followUps.pending()));
+  for (const first of [h.first, confirmed[0]]) {
+    const initial = h.service.followUps.get('followup-' + first.id + '-1');
+    const later = h.service.followUps.get('followup-' + first.id + '-2');
+    assert.equal(initial.status, 'accepted');
+    assert.equal(initial.mailboxId, original.id);
+    assert.equal(initial.inReplyTo, first.messageId);
+    assert.equal(later.status, 'pending');
+    assert.equal(Date.parse(later.dueAt) - Date.parse(initial.sentAt), 7 * 86400000);
+  }
+  assert.ok(synced.includes(fallbackSource.id));
+  const later = h.service.followUps.pending().filter((task) => task.step === 2);
+  h.state.clock = Math.min(...later.map((task) => Date.parse(task.dueAt))) - 1;
+  await h.service.tick();
+  assert.equal(h.deliveries.length, 5);
+  fallbackSource.smtpStatus = 'connected';
+  h.state.clock = Math.max(...later.map((task) => Date.parse(task.dueAt)));
+  for (let i = 0; i < 3; i++) {
+    await h.service.tick();
+    h.state.clock += 31000;
+  }
+  assert.equal(h.deliveries.length, 7);
+  assert.equal(
+    h.service.followUps.get('followup-' + confirmed[0].id + '-2').mailboxId,
+    fallbackSource.id,
+  );
+  assert.equal(h.service.campaign(h.campaign.id).status, 'paused');
+  assert.deepEqual(
+    h.deliveries.filter((mail) => mail.to === confirmed[1].to).map((mail) => mail.mailboxId),
+    [excludedSource.id],
+  );
+  const report = await (await fetch(url + '?batch=' + input.batch, { headers })).json();
+  assert.deepEqual(report.outcomes, [
+    { step: 1, status: 'accepted', outcome: 'accepted', count: 2 },
+    { step: 2, status: 'accepted', outcome: 'accepted', count: 2 },
+  ]);
+  const sent = await (
+    await fetch(
+      'http://127.0.0.1:' +
+        app.address().port +
+        '/api/v1/business/followups?queue=completed&mailType=followup&mailboxId=' +
+        original.id,
+    )
+  ).json();
+  assert.equal(sent.total, 3);
+});
+
+test('原发件邮箱不存在时只停止对应追信，其他客户的第 3 天和第 7 天继续发送', async (t) => {
+  const h = await followUpHarness();
+  t.after(() => h.service.close());
+  for (const box of h.boxes.slice(1)) {
+    h.state.clock += 1000;
+    h.state.leads = [buyer(box.id + '-customer')];
+    const plan = await prepare(h, { mailboxIds: [box.id], targetCount: 1, followUpEnabled: true });
+    h.service.activate(plan.id, plan.revision);
+    await h.service.tick();
+  }
+  assert.deepEqual(
+    h.deliveries.map((mail) => mail.mailboxId),
+    ['brand-a', 'brand-b', 'brand-c'],
+  );
+
+  const mailbox = h.service.mailboxes.get;
+  h.service.mailboxes.get = (id) => {
+    if (id === h.first.mailboxId) throw new OutreachMailboxError('MAILBOX_NOT_FOUND', 404);
+    return mailbox(id);
+  };
+  for (const day of [3, 7]) {
+    const task = h.service.followUps
+      .pending()
+      .find((item) => item.day === day && item.firstId === h.first.id);
+    h.state.clock = Date.parse(h.first.sentAt) + day * 86400000 + 2000;
+    await h.service.tick();
+    const stage = h.service.followUps.pending().filter((item) => item.day === day);
+    assert.deepEqual(
+      stage.map((item) => item.mailboxId),
+      [],
+    );
+    const halted = h.service.followUps.get(task.id);
+    assert.equal(halted.reason, '原发件邮箱不存在，已停止本轮追信');
+    assert.equal(halted.status, 'cancelled');
+    assert.deepEqual(
+      h.deliveries.slice(-2).map((mail) => mail.mailboxId),
+      ['brand-b', 'brand-c'],
+    );
+  }
+  assert.equal(h.deliveries.length, 7);
+});
+
 test('自动追信按首封72/168小时各一次，首封完成不终止追信且不污染首封数量', async () => {
   const h = await followUpHarness();
   try {

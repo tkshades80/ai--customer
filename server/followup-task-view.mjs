@@ -3,6 +3,7 @@ import { legacyFollowUpStep } from './outreach-sequence-policy.mjs';
 
 const replyReason = '收到客户来信，结束本轮追信';
 const replied = "status='cancelled' AND reason=$received";
+const visibleByDefault = "status!='cancelled'";
 const sent = 'sentAt IS NOT NULL';
 const attention =
   "(status IN ('unknown','failed','bounced') OR (status='cancelled' AND (reason LIKE '%退信%' OR reason LIKE '%拒收%')) OR (status='pending' AND (reason LIKE '%待核实%' OR reason LIKE '%核对后%')))";
@@ -21,13 +22,14 @@ const taskSource = `SELECT f.id, f.state AS status, f.data->>'customerId' AS cus
   f.data->>'dueAt' AS dueAt, CASE WHEN f.state IN ('accepted','bounced') THEN nullif(f.data->>'sentAt','') END AS sentAt,
   'followup' AS mailType,
   f.data->>'step' AS step, f.data->>'day' AS day, f.data->>'reason' AS reason,
-  c.id AS campaignId, c.data->>'name' AS campaignName,NULL AS firstSentAt
+  c.id AS campaignId, c.data->>'name' AS campaignName,NULL AS firstSentAt,
+  f.data->>'recoveryBatch' IS NOT NULL AS recovery
   FROM outreach_followups f
   CROSS JOIN outreach_deliveries d ON d.id=json_extract(f.data,'$.firstId') AND d.state='accepted'
   JOIN outreach_campaigns c ON c.id=d.campaign_id AND c.id=json_extract(f.data,'$.campaignId')
   WHERE c.data->>'mode'='production' AND c.data->>'scope'=$scope
     AND f.data->>'customerId'=d.data->>'customerId'
-    AND f.data->>'mailboxId'=d.data->>'mailboxId'`;
+    AND coalesce(f.data->>'originalMailboxId', f.data->>'mailboxId')=d.data->>'mailboxId'`;
 // First emails are a read-only projection of delivery records. One delivery can be both sent and
 // later rejected, so the bounce belongs on the existing row rather than creating a second entry.
 const firstSource = `SELECT CASE
@@ -41,7 +43,8 @@ const firstSource = `SELECT CASE
   CASE WHEN d.state='accepted' THEN nullif(d.data->>'sentAt','') END AS sentAt,
   'first' AS mailType, NULL AS step, NULL AS day,
   CASE WHEN b.delivery_id IS NOT NULL THEN '原邮件已确认退信' ELSE d.data->>'reason' END AS reason,
-  c.id AS campaignId, c.data->>'name' AS campaignName, d.data->>'sentAt' AS firstSentAt
+  c.id AS campaignId, c.data->>'name' AS campaignName, d.data->>'sentAt' AS firstSentAt,
+  0 AS recovery
   FROM outreach_campaigns c JOIN outreach_deliveries d ON d.campaign_id=c.id
   LEFT JOIN outreach_delivery_bounces b ON b.delivery_id=d.id
   WHERE c.data->>'mode'='production' AND c.data->>'scope'=$scope AND d.data->>'mode'='production'
@@ -95,6 +98,7 @@ export function listFollowupTasks(service, params, includeItems = true) {
     "($id='' OR id=$id OR (id='bounce-'||substr($id,11) AND $id LIKE 'candidate-%'))",
     "($q='' OR instr(lower(concat_ws(' ',customerName,recipient,campaignName,CASE mailType WHEN 'first' THEN '首封开发信' ELSE '第 '||step||' 次追信' END)), $q)>0)",
     queues[queue],
+    queue === 'all' && !bindings.id && params.get('state') !== 'cancelled' && visibleByDefault,
     (queue === 'completed' || ['candidate', 'completed'].includes(params.get('state'))) &&
       ['first', 'followup'].includes(bindings.mailType) &&
       'mailType=$mailType',
@@ -112,7 +116,7 @@ export function listFollowupTasks(service, params, includeItems = true) {
     return count.get(bindings);
   }
   const count = service.db.prepare(`${base} SELECT count(*) FILTER (WHERE ${filters}) AS total,
-    count(*) AS allCount,
+    count(*) FILTER (WHERE ${visibleByDefault}) AS allCount,
     ${Object.entries(queues)
       .map(([key, condition]) => `count(*) FILTER (WHERE ${condition}) AS ${key}`)
       .join(',')}
@@ -135,7 +139,12 @@ export function listFollowupTasks(service, params, includeItems = true) {
     counts: { all: allCount, ...counts },
     items: rows
       .all({ ...bindings, limit: pageSize, offset: (page - 1) * pageSize })
-      .map((r) => ({ ...r, day: r.day ?? legacyFollowUpStep(r.step)?.day, replied: !!r.replied })),
+      .map(({ recovery, ...r }) => ({
+        ...r,
+        ...(recovery && { recovery: true }),
+        day: r.day ?? legacyFollowUpStep(r.step)?.day,
+        replied: !!r.replied,
+      })),
   };
 }
 
@@ -204,6 +213,7 @@ export function readFollowupTask(service, id) {
   const step = legacyFollowUpStep(task.step);
   return {
     thread,
+    ...(task.originalMailboxId && { originalMailboxId: task.originalMailboxId }),
     messages,
     recordedAt: task.updatedAt,
     attemptedAt: task.attemptedAt,

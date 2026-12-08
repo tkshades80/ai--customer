@@ -22,7 +22,7 @@ const queues = [
   {
     id: 'all',
     label: '全部状态',
-    description: '展开任务查看邮件、执行记录和原会话。暂停或关闭追信请进入所属发送计划。',
+    description: '默认隐藏已停止的追信。暂停或关闭追信请进入所属发送计划。',
   },
   {
     id: 'scheduled',
@@ -78,6 +78,10 @@ const stepLabel = (task: FollowupTaskSummary) => {
 };
 const taskTime = (task: FollowupTaskSummary) =>
   task.status === 'bounced' ? task.dueAt : task.sentAt || task.dueAt || task.firstSentAt;
+const taskTiming = (task: FollowupTaskSummary) => {
+  if (task.recovery) return task.step === 1 ? '历史补发' : '第一封跟进发出后满 7 天';
+  if (task.day != null) return `首封后第 ${task.day} 天`;
+};
 const channels = [
   { id: 'tasks', label: '跟进任务' },
   { id: 'replies', label: '来信跟进' },
@@ -140,7 +144,7 @@ function TaskDetail({
                 new URLSearchParams({
                   tab: 'inbox',
                   thread: detail.thread,
-                  mailboxId: task.mailboxId,
+                  mailboxId: detail.originalMailboxId || task.mailboxId,
                   customerId: task.customerId,
                 })
               }
@@ -189,7 +193,7 @@ function TaskDetail({
                 本步规则{detail.policyRevision ? ' · V' + detail.policyRevision : ''}
               </summary>
               {detail.policyName && <p>{detail.policyName}</p>}
-              {detail.day != null && <p>首封后第 {detail.day} 天</p>}
+              {taskTiming(task) && <p>{taskTiming(task)}</p>}
               {detail.instruction && <p>{detail.instruction}</p>}
             </details>
           )}
@@ -519,7 +523,7 @@ export function CustomerBusiness({
                       <span>
                         {stepLabel(task)}
                         {task.status === 'skipped' && <small>{task.reason}</small>}
-                        {task.day != null && <small>首封后第 {task.day} 天</small>}
+                        {taskTiming(task) && <small>{taskTiming(task)}</small>}
                       </span>
                       <span className="followup-time">
                         <time dateTime={taskTime(task) || undefined}>{when(taskTime(task))}</time>
