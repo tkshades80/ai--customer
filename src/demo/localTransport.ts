@@ -4,18 +4,27 @@ function prospect(c: Company) {
   const product = [...new Set(c.entries.map((e) => e.product))].join('\n'),
     source = [...new Set(c.entries.map((e) => labels[e.source]))].join('、');
   const description = c.entries.map((r) => r.role + ' · ' + r.product)[0] || '';
+  const website = c.website;
+  const profileUrl = c.profileUrl || '';
+  const customs = c.entries.filter((e) => e.source === 'customs' && e.date);
   return {
     id: c.id,
     name: c.name,
     market: c.country,
-    domain: c.website.replace(/^https?:\/\//i, ''),
-    website: c.website,
+    domain: website
+      ? website.replace(/^https?:\/\//i, '')
+      : profileUrl
+        ? profileUrl.replace(/^https?:\/\//i, '')
+        : '域名待核实',
+    website,
+    identitySource: c.identitySource || (website ? 'website' : 'profile'),
+    profileUrl,
     product,
     source,
     type: c.entries[0]?.role || 'unknown',
-    grade: '',
+    grade: c.grade || '',
     score: null,
-    status: '待开发',
+    status: c.status || '待开发',
     city: '',
     region: '',
     contact: '',
@@ -25,7 +34,7 @@ function prospect(c: Company) {
     createdAt: null,
     match: '',
     regionLabel: '',
-    ratingSummary: '待评级',
+    ratingSummary: c.ratingSummary || '待评级',
     contactSummary: { label: '待补充', detail: '' },
     fields: { 企业名称: c.name, 主营产品: product, 来源: source },
     evidence: description,
@@ -33,6 +42,21 @@ function prospect(c: Company) {
     audience: 'B',
     facts: [],
     contactEvidence: [],
+    tradeRecords: customs.length
+      ? {
+          status: 'matched' as const,
+          checkedAt: new Date().toISOString(),
+          scope: '近 6 个月 · ' + c.country,
+          records: customs.map((e) => ({
+            id: e.record || e.date || '',
+            date: e.date || '',
+            description: e.product,
+            company: e.name,
+            role: e.role,
+            source: labels[e.source],
+          })),
+        }
+      : undefined,
     version: String(c.entries.length),
   };
 }
@@ -49,6 +73,8 @@ export function installLocalTransport() {
     if (path.endsWith('/acquisition/status')) return json({ configured: true });
     if (path.endsWith('/acquisition/jobs')) return json({ jobs: [] });
     if (path.endsWith('/acquisition/schedules')) return json({ schedules: [] });
+    if (path.endsWith('/acquisition/platform-filters') && (!init?.method || init.method === 'GET'))
+      return json({ revision: 0, disabledPostPlatforms: [], domainRules: [] });
     if (path.endsWith('/acquisition/search-preview')) {
       const task = JSON.parse(String(init?.body || '{}'));
       return json({

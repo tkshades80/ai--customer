@@ -125,7 +125,8 @@ function browserGateway(initial, signal, read) {
     let target = websiteUrl(input);
     for (let hop = 0; hop < 4; hop++) {
       signal.throwIfAborted();
-      if (!target || domainKey(target.href) !== domain) return { status: 403 };
+      if (!target || domainKey(target.href) !== domain)
+        return { status: 403, redirect_escaped: true };
       target.hash = '';
       if (++count > maxResources || remaining <= 0) return { status: 429 };
       const response = await read(target, resource, signal);
@@ -138,7 +139,7 @@ function browserGateway(initial, signal, read) {
       if (remaining < 0) return { status: 413 };
       return { ...response, url: target.href };
     }
-    return { status: 403 };
+    return { status: 403, redirect_escaped: true };
   };
   // The worker holds the token, only it can ask for a resource. Browser requests
   // are fulfilled from bytes and never receive the local endpoint or token.
@@ -206,6 +207,7 @@ export async function collectScraplingPage(
     offlineProbe = false,
     readResourceImpl = readResource,
     availableMemoryImpl = availableMemory,
+    runWorkerImpl = runWorker,
     onQueue,
   } = {},
 ) {
@@ -257,34 +259,38 @@ export async function collectScraplingPage(
   try {
     const document = await readChecked(initial.href, 'document');
     stop.throwIfAborted();
-    if (!document.body)
+    const rawContent = document?.body?.toString('utf8') ?? '';
+    const directFailed =
+      !document?.redirect_escaped &&
+      (document?.status === 403 ||
+        /<title>\s*(?:just a moment|access denied|security verification)[.\s!]*<\/title>/i.test(
+          rawContent,
+        ) ||
+        (document?.body && !rawContent.trim()));
+    if (!document?.body && !directFailed)
       return {
         ...snapshot,
-        status: document.status === 403 ? 'blocked' : 'failed',
-        ...(document.status === 403 ? {} : { failure_reason: failureReason }),
+        status: document?.status === 403 ? 'blocked' : 'failed',
+        ...(document?.status === 403 ? {} : { failure_reason: failureReason }),
       };
-    if (
-      /<title>\s*(?:just a moment|access denied|security verification)[.\s!]*<\/title>/i.test(
-        document.body.toString('utf8'),
-      )
-    )
-      return { ...snapshot, status: 'blocked' };
     failureReason = 'worker_failed';
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
     });
     stop.throwIfAborted();
-    const result = await runWorker(
+    const result = await runWorkerImpl(
       python,
       workerScript,
-      {
-        url: document.url,
-        body: document.body.toString('base64'),
-        type: document.type,
-        gateway: 'http://127.0.0.1:' + server.address().port,
-        token,
-      },
+      directFailed
+        ? { url: initial.href, fetch_outbound: true }
+        : {
+            url: document.url,
+            body: document.body.toString('base64'),
+            type: document.type,
+            gateway: 'http://127.0.0.1:' + server.address().port,
+            token,
+          },
       stop,
       parent,
     );
@@ -320,7 +326,7 @@ export async function collectScraplingPage(
       ...(usable ? {} : { failure_reason: 'page_evidence_missing' }),
       content,
       content_hash: createHash('sha256').update(content).digest('hex'),
-      raw_content: document.body.toString('utf8'),
+      raw_content: rawContent,
       links,
       versions,
       resources,

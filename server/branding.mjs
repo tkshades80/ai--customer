@@ -5,7 +5,8 @@ import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 import { websiteProxyUrl } from './website-proxy.mjs';
 
-export const WEBSITE_USER_AGENT = 'Mozilla/5.0';
+export const WEBSITE_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 // IANA IPv4 special-purpose prefixes that are unsafe as website destinations.
 // Match the assigned CIDRs, including documentation ranges, before pinning DNS.
@@ -73,6 +74,22 @@ export function websiteRedirectUrl(value, base) {
     return null;
   }
 }
+
+// 入库“企业官网”只保存根域（origin），不带路径、查询或片段，深链保留在来源字段。
+export function websiteOrigin(value, base) {
+  const url = websiteUrl(value, base);
+  return url ? url.origin : null;
+}
+
+// 社媒主页/名录页只保留首级路径（origin + 第一段 path），去掉 query/hash 与跟踪参数。
+export function profileFirstLevelPath(value, base) {
+  const url = websiteUrl(value, base);
+  if (!url) return null;
+  const segment = url.pathname.split('/').find((part) => part);
+  const path = segment ? '/' + segment : '';
+  return url.origin + path;
+}
+
 export const decode = (value) =>
   value
     .replace(/&amp;/gi, '&')
@@ -405,7 +422,13 @@ export async function requestPublicWebsite(
           Host: url.host,
           'User-Agent': WEBSITE_USER_AGENT,
           Accept: accept,
+          'Accept-Language': 'en-US,en;q=0.9',
           'Accept-Encoding': 'identity',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-User': '?1',
+          'Upgrade-Insecure-Requests': '1',
           ...requestHeaders,
         },
         lookup: (_host, options, callback) =>

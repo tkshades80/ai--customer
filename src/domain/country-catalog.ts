@@ -97,6 +97,19 @@ const byName = new Map(
   ),
 );
 export const countryFor = (value?: string | null) => byName.get(value?.trim().toLowerCase() || '');
+// 国家的常见名称与缩写形式（英文名、ISO2/ISO3 码、中文名及常见缩写），
+// 供档案身份判定等在正文中逐字命中属地时使用。
+export function countryForms(value?: string | null) {
+  const country = countryFor(value);
+  if (!country) return [];
+  return [
+    country.name,
+    country.code,
+    country.iso3,
+    country.zh,
+    ...(aliases[country.code] || []),
+  ].filter((name): name is string => Boolean(name));
+}
 export const excludedAcquisitionCountryCodes = new Set(['CN', 'HK', 'MO', 'TW']);
 const exportCountries = countries.filter(({ code }) => !excludedAcquisitionCountryCodes.has(code));
 const targetCodes = new Set(

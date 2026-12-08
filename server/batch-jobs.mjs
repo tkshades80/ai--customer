@@ -41,9 +41,28 @@ import {
   discoveryUrlKey,
   identityIntegrityCode,
   identityIntegrityMessage,
+  profileIdentityKey,
 } from './acquisition-subject.mjs';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+// 采集失败候选的自动重试上限与重试冷却。超过上限后进入人工待核实。
+// 冷却沿用官网浏览器补抓的既有站点冷却，避免同一站点被连续重试。
+const COLLECTION_RETRY_CAP = 3;
+const COLLECTION_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
+// 待核实队列重放：不重新搜索，按已存 source_url 重走采集→研究→准入，救回存量候选。
+// 每个原因设重放重试上限；超过上限仍保持待核实并标记「已重放」。
+const REPLAY_RETRY_CAP = 3;
+const REPLAY_LANES = [
+  'collection_failed',
+  'missing_evidence',
+  'third_party_profile',
+  'subject_conflict',
+];
+// 经营主体归属或身份冲突/不唯一，重放不能自动区分，须跳过留人工判断。
+const SUBJECT_CONFLICT_REASON =
+  /经营主体归属待核实|经营主体证据不足或存在冲突|主体身份待核实|尚未证实档案所指经营主体|尚未核实该名录经营主体|对应记录不唯一/;
+// 现有来源为第三方贸易/平台/名录档案，非企业独立官网 → 档案身份路径。
+const THIRD_PARTY_REASON = /第三方|非官网|平台档案|名录档案/;
 function discoveryPlanKey(input, plan, platformFilters, workflowVersion) {
   try {
     return createHash('sha256')
@@ -103,6 +122,7 @@ function accountResult(job, acceptedRow, usage, processedAt, updated = false) {
       rejected: 'rejected',
       review: 'review',
       failed: 'failed',
+      collection_failed: 'collection_failed',
     }[acceptedRow.result];
     if (key && !(key === 'inserted' && acceptedRow.inserted_new === false)) metric[key]++;
     if (acceptedRow.result === 'inserted') {
@@ -128,6 +148,26 @@ export function validateResearchBudget(value, targetCount = 20) {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1600)
     throw fail(400, '本轮研究预算必须是 1–1600 的整数');
   return value;
+}
+// 待核实重放原因分流：按存量 review 行的已存字段映射到重放路径。
+// - 采集失败（review_kind=collection_failed / 带重试次数 / 全部采集尝试非 ok）→ 重采集 + L0 兜底
+// - 主体消歧（经营主体归属/身份冲突或不唯一）→ 跳过
+// - 仅第三方页面（存 discovery_profile_url / 第三方来源）→ 档案身份
+// - 其余（产品线未核实 / 正文已取得但关联未核实）→ 补抓产品页 + 新判定
+export function reviewReplayLane(row) {
+  if (!row || row.result !== 'review') return null;
+  const attempts = Array.isArray(row.collection_attempts) ? row.collection_attempts : [];
+  if (
+    row.review_kind === 'collection_failed' ||
+    row.retry_count != null ||
+    row.collection_retry_count != null ||
+    (attempts.length > 0 && attempts.every((attempt) => attempt.status && attempt.status !== 'ok'))
+  )
+    return 'collection_failed';
+  if (SUBJECT_CONFLICT_REASON.test(row.reason || '')) return 'subject_conflict';
+  if (row.discovery_profile_url && !row.target_record_id) return 'third_party_profile';
+  if (THIRD_PARTY_REASON.test(row.reason || '')) return 'third_party_profile';
+  return 'missing_evidence';
 }
 const labels = {
   target_reached: '已达到新增目标',
@@ -216,6 +256,7 @@ const firstTouchProjection = `SELECT id,rowid,json_object(
   'scope',data -> '$.scope','createdAt',data -> '$.createdAt',
   'customerIds',json((SELECT json_group_array(value ->> '$.record_id')
     FROM json_each(jobs.data, '$.rows') AS confirmed WHERE value ->> '$.stored'=1
+    AND value ->> '$.profile_identity' IS NULL
     AND COALESCE(value ->> '$.record_id','') <> ''
     AND (COALESCE(value ->> '$.actual_country','') = ''
          OR json_extract(jobs.data,'$.input.country') = 'worldwide'
@@ -750,6 +791,7 @@ export class BatchJobs {
       skipped: 0,
       rejected: 0,
       failed: 0,
+      collection_failed: 0,
       pending: 0,
       searches: 0,
       researched: 0,
@@ -764,6 +806,7 @@ export class BatchJobs {
           : item.domain,
       ),
       skippedDomains: [],
+      collectionRetries: [],
       rows: [],
       current: null,
       limits: {
@@ -964,6 +1007,7 @@ export class BatchJobs {
                 : 0),
         ),
         JSON.stringify([
+          ...(job.collectionRetries || []).map(({ operation_id, job_id, ...item }) => item),
           ...deferred.map(({ operation_id, job_id, ...item }) => item),
           ...job.queue,
         ]),
@@ -1119,6 +1163,7 @@ export class BatchJobs {
       delete job.deferredEvidence;
       delete job.budgetDeferred;
       delete job.yieldedForEvidence;
+      delete job.collectionRetries;
       this.save(job);
       this.db.exec('COMMIT');
       return job;
@@ -1348,7 +1393,7 @@ export class BatchJobs {
       throw error;
     }
   }
-  claimCapture(job, item, row) {
+  claimCapture(job, item, row, identityKey) {
     if (job.identityVersion)
       return row.capture?.operation_id === item.operation_id &&
         row.capture.record_id === row.record_id &&
@@ -1358,14 +1403,15 @@ export class BatchJobs {
         ? { newRecord: true, reason: 'new_business_record' }
         : { newRecord: false, reason: 'already_in_lead_library' };
     // Count a company only once across all jobs in the customer library.
+    const dedupKey = identityKey || item.domain;
     const existing = this.db
       .prepare('SELECT * FROM handoff_entities WHERE scope=? AND (record_id=? OR domain=?)')
-      .all(this.scope, row.record_id, item.domain);
+      .all(this.scope, row.record_id, dedupKey);
     if (existing.length) return { newRecord: false, reason: 'already_in_lead_library' };
     this.db.prepare('INSERT INTO handoff_entities VALUES(?,?,?,?)').run(
       this.scope,
       row.record_id,
-      item.domain,
+      dedupKey,
       JSON.stringify({
         created_job: job.id,
         created_operation: item.operation_id,
@@ -1685,7 +1731,11 @@ export class BatchJobs {
       };
     }
     const rows = output?.明细 || [];
-    const row = rows.find((r) => domainKey(r.source_url) === item.domain);
+    const profileIdentity =
+      output?.identity_source === 'profile' || output?.research?.identity_source === 'profile';
+    const row = profileIdentity
+      ? rows.find((r) => r.record_id)
+      : rows.find((r) => domainKey(r.source_url) === item.domain);
     const written =
       row?.record_id &&
       ((output?.新增 === 1 && row.result === 'inserted') ||
@@ -1696,8 +1746,10 @@ export class BatchJobs {
         job.identityVersion && this.readLead
           ? [await this.readLead(row.record_id)]
           : await this.readLeads();
-      const records = leads.filter(
-        (lead) => lead.id === row.record_id && domainKey(lead.website) === item.domain,
+      const records = leads.filter((lead) =>
+        profileIdentity
+          ? lead.id === row.record_id
+          : lead.id === row.record_id && domainKey(lead.website) === item.domain,
       );
       if (records.length !== 1) throw new Error('飞书读回核验失败');
       record = records[0];
@@ -1723,7 +1775,14 @@ export class BatchJobs {
       if (output?.新增 === 1 && row?.result === 'inserted' && row.record_id) {
         // A target is the number of genuinely new, deduplicated company records.
         // Handoff readiness and completeness remain detail fields, not admission gates.
-        const claim = this.claimCapture(job, item, row);
+        const claim = this.claimCapture(
+          job,
+          item,
+          row,
+          profileIdentity
+            ? profileIdentityKey(record.name, record.market || record.customerCountry)
+            : undefined,
+        );
         if (claim.newRecord) job.inserted++;
         else job.skipped++;
         job.rows.push({
@@ -1752,6 +1811,30 @@ export class BatchJobs {
           qualification_reason: 'already_in_lead_library',
           ...(output.research?.company_name ? { name: output.research.company_name } : {}),
         });
+      } else if (output?.outcome === 'collection_failed') {
+        // 未取得有效正文的候选进入独立“采集失败”状态，带重试次数。
+        // 超过重试上限前按站点冷却隔轮重试，超限后转为人工待核实。
+        const retryCount = (item.collection_retry_count || 0) + 1;
+        const retryable =
+          !item.target_record_id &&
+          !item.discovery_profile_url &&
+          retryCount <= COLLECTION_RETRY_CAP;
+        const row = {
+          ...item,
+          result: retryable ? 'collection_failed' : 'review',
+          retry_count: retryCount,
+          reason: output.reason,
+        };
+        if (retryable) job.collection_failed = (job.collection_failed || 0) + 1;
+        else job.review = (job.review || 0) + 1;
+        job.rows.push(row);
+        if (retryable) {
+          (job.collectionRetries ||= []).push({
+            ...item,
+            collection_retry_count: retryCount,
+            retry_after: this.now() + COLLECTION_RETRY_COOLDOWN_MS,
+          });
+        }
       } else if (
         output?.outcome === 'review' ||
         (output?.outcome !== 'rejected' && output?.research?.review_required)
@@ -1797,8 +1880,11 @@ export class BatchJobs {
         throw new Error('写入结果无法确认');
       }
       const acceptedRow = job.rows.at(-1);
+      if (profileIdentity) acceptedRow.profile_identity = true;
       if (output.collection_attempts) acceptedRow.collection_attempts = output.collection_attempts;
-      if (acceptedRow.result === 'review') {
+      if (acceptedRow.result === 'collection_failed') {
+        acceptedRow.review_kind = 'collection_failed';
+      } else if (acceptedRow.result === 'review') {
         const attempts = output.collection_attempts || [];
         acceptedRow.review_kind =
           attempts.length && attempts.every((attempt) => attempt.status !== 'ok')
@@ -2100,6 +2186,7 @@ export class BatchJobs {
                 rejected: 0,
                 review: 0,
                 failed: 0,
+                collection_failed: 0,
                 ratings: { A: 0, B: 0, C: 0, unrated: 0 },
               };
           if (!previous?.discoveryRequestId) {
@@ -2294,7 +2381,17 @@ export class BatchJobs {
           continue;
         }
         const deferred = !j.current && (candidateBudgetReached || !j.queue.length);
-        const item = j.current || (deferred ? j.deferredEvidence.shift() : j.queue.shift());
+        let item = j.current || (deferred ? j.deferredEvidence.shift() : j.queue.shift());
+        // Restored collection retries still observe their site cooldown.
+        if (!j.current && item?.retry_after && item.retry_after > this.now()) {
+          (j.collectionRetries ||= []).push(item);
+          item = undefined;
+        }
+        if (!item) {
+          j.current = null;
+          checkpoint(j);
+          continue;
+        }
         if (!activeDiscoverySource(item)) {
           j.current = null;
           checkpoint(j);
@@ -2476,6 +2573,7 @@ export class BatchJobs {
       deferredEvidence: undefined,
       budgetDeferred: undefined,
       yieldedForEvidence: undefined,
+      collectionRetries: undefined,
       queue: undefined,
       seen: undefined,
       skippedDomains: undefined,
@@ -2491,6 +2589,205 @@ export class BatchJobs {
       queued:
         job.queue.length + (job.deferredEvidence?.length || 0) + (job.budgetDeferred?.length || 0),
     };
+  }
+  // 待核实队列重放的选库范围：按任务（jobId）、按市场（country）或全库（均缺省）。
+  replayJobs({ jobId, country } = {}) {
+    const rows = jobId
+      ? [this.db.prepare('SELECT data FROM jobs WHERE id=?').get(jobId)].filter(Boolean)
+      : this.db.prepare('SELECT data FROM jobs ORDER BY rowid ASC').all();
+    return rows
+      .map((row) => JSON.parse(row.data))
+      .filter((job) => {
+        if (!country) return true;
+        if (job.input?.country === country) return true;
+        if (job.input?.market_countries?.includes(country)) return true;
+        return Boolean(job.searchStats?.some((metric) => metric.country === country));
+      });
+  }
+  replayCandidates({ jobId, country, lane } = {}) {
+    const candidates = [];
+    for (const job of this.replayJobs({ jobId, country })) {
+      for (let index = 0; index < (job.rows || []).length; index++) {
+        const row = job.rows[index];
+        if (row?.result !== 'review' || row.replayed) continue;
+        const matched = reviewReplayLane(row);
+        if (!matched) continue;
+        if (lane && lane !== matched) continue;
+        candidates.push({ jobId: job.id, index, lane: matched });
+      }
+    }
+    return candidates;
+  }
+  replaySummary({ jobId, country } = {}) {
+    const resolved = new Set(['recovered', 'duplicate', 'dropped']);
+    const byLane = Object.fromEntries(
+      REPLAY_LANES.map((lane) => [lane, { total: 0, recovered: 0 }]),
+    );
+    const remaining = Object.fromEntries(REPLAY_LANES.map((lane) => [lane, 0]));
+    let total = 0;
+    let recovered = 0;
+    for (const job of this.replayJobs({ jobId, country })) {
+      for (const row of job.rows || []) {
+        if (row.result !== 'review') continue;
+        const lane = row.replay_lane || reviewReplayLane(row);
+        if (!lane || !REPLAY_LANES.includes(lane)) continue;
+        total++;
+        byLane[lane].total++;
+        if (row.replay_result === 'recovered') {
+          recovered++;
+          byLane[lane].recovered++;
+          continue;
+        }
+        if (resolved.has(row.replay_result)) continue;
+        remaining[lane]++;
+      }
+    }
+    return {
+      total,
+      recovered,
+      byLane: Object.fromEntries(
+        REPLAY_LANES.map((lane) => [
+          lane,
+          {
+            total: byLane[lane].total,
+            recovered: byLane[lane].recovered,
+            recoveryRate: byLane[lane].total ? byLane[lane].recovered / byLane[lane].total : 0,
+          },
+        ]),
+      ),
+      remaining,
+    };
+  }
+  async replayReviews({ jobId, country, lane, limit = 100 } = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1)
+      throw fail(400, '重放配额必须是大于零的安全整数');
+    const candidates = this.replayCandidates({ jobId, country, lane });
+    let dispatched = 0;
+    for (const candidate of candidates) {
+      if (dispatched >= limit) break;
+      const job = this.get(candidate.jobId);
+      const row = job.rows[candidate.index];
+      if (!row || row.result !== 'review' || row.replayed) continue;
+      const currentLane = reviewReplayLane(row) || candidate.lane;
+      if (currentLane === 'subject_conflict') {
+        row.replay_lane = currentLane;
+        row.replay_result = 'skipped';
+        row.replayed = true;
+        row.replayed_at = new Date(this.now()).toISOString();
+        this.save(job);
+        continue;
+      }
+      const retryCount = row.replay_retry_count || 0;
+      if (retryCount >= REPLAY_RETRY_CAP) {
+        row.replay_lane = currentLane;
+        row.replay_retry_count = retryCount;
+        row.replay_result = 'cap_exceeded';
+        row.replayed = true;
+        row.replayed_at = new Date(this.now()).toISOString();
+        this.save(job);
+        continue;
+      }
+      dispatched++;
+      await this.#replayReviewRow(job, row, candidate.index, currentLane, retryCount);
+    }
+    return this.replaySummary({ jobId, country });
+  }
+  async #replayReviewRow(job, row, index, lane, retryCount) {
+    const input = countryTarget(
+      job.input,
+      row.target_country ||
+        job.searchStats?.find((metric) => metric.id === row.search_id)?.country ||
+        job.input.country,
+    );
+    // 断点续跑：操作编号按行确定性生成，崩溃后按原编号对账，不重复入库。
+    const operationId =
+      'replay-' +
+      createHash('sha256')
+        .update(JSON.stringify([this.scope, job.id, index, row.source_url]))
+        .digest('hex');
+    const item = {
+      ...row,
+      source_url: row.source_url,
+      domain: row.domain || domainKey(row.source_url),
+      source_title: '',
+      operation_id: operationId,
+      ...(this.identityVersion ? { job_id: job.id } : {}),
+    };
+    job.current = item;
+    let output;
+    try {
+      output = await this.research(input, item, {
+        bypassExclusion: true,
+        admissionVersion: websiteAdmissionVersion,
+        ...(job.identityVersion ? { identityVersion: job.identityVersion } : {}),
+        ...(job.executionVersion
+          ? { executionVersion: job.executionVersion, isMaintaining: this.isMaintaining }
+          : {}),
+        ...(job.workflowVersion
+          ? { workflowVersion: job.workflowVersion, platformFilters: job.platformFilters }
+          : {}),
+        ...(job.resourceLimits ? { resourceBudget: resourceBudget(job) } : {}),
+      });
+    } catch (error) {
+      const latest = this.get(job.id);
+      const target = latest.rows[index];
+      if (target) {
+        target.replay_lane = lane;
+        target.replay_retry_count = retryCount + 1;
+        target.replay_result = 'error';
+        target.replay_error = error.message;
+        target.replayed_at = new Date(this.now()).toISOString();
+        this.save(latest);
+      }
+      return { recovered: false, result: 'error' };
+    }
+    // 仍待核实或仍采集失败：不在原行外再落一条 review 行，直接累计重放次数。
+    if (output?.outcome === 'review' || output?.outcome === 'collection_failed') {
+      const latest = this.get(job.id);
+      const target = latest.rows[index];
+      if (target) {
+        target.replay_lane = lane;
+        target.replay_retry_count = retryCount + 1;
+        target.replayed_at = new Date(this.now()).toISOString();
+        if (retryCount + 1 >= REPLAY_RETRY_CAP) {
+          target.replayed = true;
+          target.replay_result = 'cap_exceeded';
+        } else {
+          target.replay_result = 'still_review';
+        }
+        this.save(latest);
+      }
+      return { recovered: false, result: output.outcome };
+    }
+    await this.accept(job, output);
+    const latest = this.get(job.id);
+    const accepted = latest.rows.at(-1);
+    const target = latest.rows[index];
+    const recovered =
+      accepted?.result === 'inserted' && accepted?.inserted_new !== false && accepted?.stored;
+    if (target) {
+      target.replay_lane = lane;
+      target.replay_retry_count = retryCount + 1;
+      target.replayed_at = new Date(this.now()).toISOString();
+      if (recovered) {
+        target.replayed = true;
+        target.replay_result = 'recovered';
+        target.replay_record_id = accepted.record_id;
+      } else if (accepted?.result === 'duplicate') {
+        target.replayed = true;
+        target.replay_result = 'duplicate';
+      } else if (accepted?.result === 'rejected') {
+        target.replayed = true;
+        target.replay_result = 'dropped';
+      } else if (retryCount + 1 >= REPLAY_RETRY_CAP) {
+        target.replayed = true;
+        target.replay_result = 'cap_exceeded';
+      } else {
+        target.replay_result = 'still_review';
+      }
+      this.save(latest);
+    }
+    return { recovered, result: accepted?.result || 'review' };
   }
   abortCollectors() {
     for (const controller of this.collecting.values()) controller.abort();

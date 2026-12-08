@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { domainKey } from './website-identity.mjs';
 import { websiteUrl } from './branding.mjs';
+import { countryFor } from '../src/domain/country-catalog.ts';
 
 export const acquisitionIdentityVersion = 'registered-operator-v1';
 export const operatorEvidenceResolution = 'operator-evidence-v1';
@@ -41,6 +42,14 @@ export const subjectName = (value) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '')
     .replace(/(?:limited|ltd|incorporated|inc|llc|corporation|corp|gmbh)$/u, '');
+
+// 档案身份（无独立官网）去重键：规范化公司名 + 国家。主页域名不可作为企业身份，
+// 用名称 + 国家去重，避免同一企业的多个社媒/名录主页被误判为不同企业。
+export const profileIdentityKey = (name, market) => {
+  const normalizedName = subjectName(name);
+  const country = countryFor(market)?.name?.toLowerCase() || '';
+  return normalizedName && country ? 'profile:' + normalizedName + ':' + country : '';
+};
 
 const legalSuffix =
   /\b(?:PTY\.?\s+(?:LTD\.?|LIMITED)|L\.?L\.?C\.?|LTD\.?|LIMITED|INC\.?|INCORPORATED|CORP\.?|CORPORATION|LLP|PLC|GMBH)(?![\p{L}\p{N}])/iu;

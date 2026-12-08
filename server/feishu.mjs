@@ -3,7 +3,13 @@ import { normalizePhone, normalizePhoneLines } from './phone-format.mjs';
 import { formatRelatedProducts } from './product-format.mjs';
 import { readAssessmentSummary } from './customer-assessment.mjs';
 import { domainKey } from './website-identity.mjs';
-import { customerSource, customerWebsite, fieldValue } from './customer-fields.mjs';
+import {
+  customerIdentitySource,
+  customerProfileUrl,
+  customerSource,
+  customerWebsite,
+  fieldValue,
+} from './customer-fields.mjs';
 import { normalizeDevelopmentStatus } from './lead-development.mjs';
 
 export const fieldText = (value) => {
@@ -88,7 +94,9 @@ export function mapFeishuRecord(record) {
       profile.manual_contacts?.phone?.value ??
       normalizePhoneLines(read('电话') || values('phone'), read('国家')),
     website: customerWebsite(record),
-    source: customerSource(record),
+    identitySource: customerIdentitySource(f) || (customerWebsite(record) ? 'website' : undefined),
+    profileUrl: customerProfileUrl(f),
+    source: customerSource(record) || customerProfileUrl(f),
     supplyOpportunity: read('主要供货机会'),
     pendingQuestions: read('待确认事项'),
     mainProductPreference: read('主营产品偏好'),

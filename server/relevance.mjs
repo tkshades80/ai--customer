@@ -309,6 +309,48 @@ export function windowProductDirections(text) {
   }
   return [...found];
 }
+
+// Verbatim window-covering category words for the relaxed all-scope match. Each
+// group's variants count as one distinct 品类词; a page needs >=2 distinct groups
+// to establish a window-coverings business without a named product. English terms
+// are matched on word boundaries and CJK terms as substrings, so a produced 引文
+// stays verbatim in the source text.
+const windowCategoryWordGroups = [
+  {
+    id: 'curtain',
+    latin: ['curtain', 'curtains', 'drapery', 'draperies', 'drape', 'drapes'],
+    cjk: ['窗帘', '布艺帘', '纱帘'],
+  },
+  { id: 'blind', latin: ['blind', 'blinds'], cjk: ['百叶'] },
+  { id: 'shutter', latin: ['shutter', 'shutters'], cjk: [] },
+  { id: 'shade', latin: ['shade', 'shades', 'shading'], cjk: ['遮阳'] },
+  { id: 'awning', latin: ['awning', 'awnings'], cjk: ['天幕'] },
+  { id: 'pergola', latin: ['pergola', 'pergolas'], cjk: ['凉棚', '凉亭', '廊架'] },
+  { id: 'roller', latin: ['roller'], cjk: ['卷帘'] },
+  { id: 'venetian', latin: ['venetian'], cjk: [] },
+  { id: 'roman', latin: ['roman'], cjk: ['罗马帘'] },
+  { id: 'zebra', latin: ['zebra'], cjk: ['斑马帘'] },
+  { id: 'cellular', latin: ['cellular', 'honeycomb'], cjk: ['蜂巢帘'] },
+  { id: 'plantation', latin: ['plantation'], cjk: [] },
+  { id: 'window_screen', latin: [], cjk: ['纱窗'] },
+  { id: 'window_covering', latin: [], cjk: ['窗饰'] },
+];
+
+export function distinctWindowCategoryHits(text) {
+  const content = String(text || '')
+    .replace(pipeBlindTerms, ' ')
+    .replace(unrelatedWindowProducts, ' ');
+  const hits = new Set();
+  for (const group of windowCategoryWordGroups) {
+    if (group.latin.some((term) => new RegExp('\\b' + word(term) + '\\b', 'i').test(content))) {
+      hits.add(group.id);
+      continue;
+    }
+    if (group.cjk.some((term) => content.includes(term))) hits.add(group.id);
+  }
+  return hits.size;
+}
+
 // These catalog subtypes need their own evidence. A generic "awning" or "roller
 // blind" listing cannot establish that a company sells the selected subtype.
 const specificProductPatterns = new Map([

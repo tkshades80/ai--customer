@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { domainKey } from './website-identity.mjs';
-import { customerWebsite } from './customer-fields.mjs';
+import { customerProfileUrl, customerWebsite } from './customer-fields.mjs';
 import {
   businessProductRelation,
   supportsWindowUse,
@@ -469,8 +469,17 @@ export function readAssessmentSummary(value) {
 }
 
 export function assertAssessmentIdentity(snapshot, record) {
+  if (!snapshot.id || snapshot.assumed)
+    throw Object.assign(new Error('评估与客户官网主体不一致，停止同步'), { status: 409 });
+  if (snapshot.identity_source === 'profile') {
+    const expected = snapshot.profileUrl || '';
+    const actual = customerProfileUrl(record);
+    if (!expected || expected !== actual)
+      throw Object.assign(new Error('评估与客户档案身份主体不一致，停止同步'), { status: 409 });
+    return;
+  }
   const expected = domainKey(snapshot.website);
   const actual = domainKey(customerWebsite(record));
-  if (!snapshot.id || snapshot.assumed || !expected || !actual || expected !== actual)
+  if (!expected || !actual || expected !== actual)
     throw Object.assign(new Error('评估与客户官网主体不一致，停止同步'), { status: 409 });
 }

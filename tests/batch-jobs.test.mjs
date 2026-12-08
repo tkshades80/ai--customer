@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BatchJobs, validateCount } from '../server/batch-jobs.mjs';
+import { BatchJobs, reviewReplayLane, validateCount } from '../server/batch-jobs.mjs';
 import { acquisitionOutreachSources } from '../server/acquisition-outreach.mjs';
 import { domainKey } from '../server/website-identity.mjs';
 import { searchPlan } from '../server/search-plan.mjs';
@@ -507,6 +507,46 @@ test('已知抓取失败占研究次数，不计新增，达到有界研究预�
     assert.equal(done.reason, 'research_limit');
     assert.equal(done.failed, 12);
     assert.equal(done.inserted, 0);
+  } finally {
+    manager.close();
+  }
+});
+test('采集失败带重试次数，按冷却隔轮重试，超过上限进入待核实', async () => {
+  let clock = 0;
+  let researches = 0;
+  const { manager } = harness({
+    now: () => clock,
+    discover: async () => ({ candidates: [{ source_url: 'https://failing.example/' }] }),
+    research: async () => {
+      researches++;
+      return {
+        outcome: 'collection_failed',
+        stage: 'extract',
+        reason: '官网页面均未取得有效正文',
+        collection_attempts: [{ status: 'empty' }],
+      };
+    },
+  });
+  try {
+    const first = manager.create({ ...input, target_count: 1 }, 'collection-retry-1');
+    await manager.work(first.id);
+    assert.equal(researches, 1);
+    assert.equal(manager.get(first.id).collection_failed, 1);
+    assert.equal(manager.get(first.id).rows[0].result, 'collection_failed');
+    assert.equal(manager.get(first.id).rows[0].retry_count, 1);
+    // 每轮把采集失败候选写回接续队列，冷却到期后的下一轮才重新派发。
+    let final;
+    for (const expected of ['collection_failed', 'collection_failed', 'review']) {
+      clock += 5 * 60 * 1000 + 1;
+      final = manager.create({ ...input, target_count: 1 }, 'collection-retry-' + (researches + 1));
+      await manager.work(final.id);
+      const row = manager.get(final.id).rows.at(-1);
+      assert.equal(row.result, expected, JSON.stringify([expected, researches, row]));
+      assert.equal(row.retry_count, researches);
+    }
+    assert.equal(researches, 4);
+    assert.equal(manager.get(final.id).review, 1);
+    assert.equal(manager.get(final.id).collection_failed, 0);
   } finally {
     manager.close();
   }
@@ -1553,4 +1593,534 @@ test('预算耗尽同时挂起搜索与模型时独立核清搜索，保留原�
   assert.equal(result.pendingCandidates[0].item.operation_id, 'model-op');
   await assert.rejects(manager.resume(job.id), /尚未确认/);
   assert.equal(calls, 1);
+});
+
+test('档案身份（无域名）按名称+国家去重，主页同域不重复入库', () => {
+  const manager = new BatchJobs({ schedule: false, provider: 'native', scope: 'table' });
+  try {
+    const first = manager.claimCapture(
+      { id: 'job-1', input: {} },
+      { domain: 'facebook.com', operation_id: 'op-1' },
+      { record_id: 'rec-1' },
+      'profile:sunsetinteriors:united states',
+    );
+    assert.equal(first.newRecord, true);
+    const duplicate = manager.claimCapture(
+      { id: 'job-1', input: {} },
+      { domain: 'instagram.com', operation_id: 'op-2' },
+      { record_id: 'rec-2' },
+      'profile:sunsetinteriors:united states',
+    );
+    assert.equal(duplicate.newRecord, false);
+    assert.equal(duplicate.reason, 'already_in_lead_library');
+  } finally {
+    manager.close();
+  }
+});
+
+test('档案身份入库不进入自动首发客户列表', () => {
+  const manager = new BatchJobs({ schedule: false, provider: 'native', scope: 'table' });
+  try {
+    const job = manager.create(
+      { ...input, auto_first_touch: true, target_count: 1 },
+      'profile-no-auto-first-touch',
+    );
+    job.rows = [
+      {
+        record_id: 'rec-profile',
+        stored: true,
+        profile_identity: true,
+        actual_country: 'United States',
+      },
+      { record_id: 'rec-website', stored: true, actual_country: 'United States' },
+    ];
+    manager.save(job);
+    const [outreach] = manager.outreachJobs();
+    assert.deepEqual(outreach.customerIds, ['rec-website']);
+  } finally {
+    manager.close();
+  }
+});
+
+test('档案身份新增计入目标并达标停止', async () => {
+  const leads = [];
+  const { manager } = harness({
+    identityVersion: 'registered-operator-v1',
+    discover: async () => ({
+      candidates: [
+        { source_url: 'https://facebook.com/sunsetinteriorsnz', source_title: 'Sunset Interiors' },
+      ],
+    }),
+    research: async (_input, item) => {
+      leads.push({
+        id: 'rec-profile',
+        name: 'Sunset Interiors',
+        website: '',
+        market: 'United States',
+        identitySource: 'profile',
+      });
+      return {
+        新增: 1,
+        execution_id: '1',
+        identity_source: 'profile',
+        明细: [
+          {
+            source_url: item.source_url,
+            result: 'inserted',
+            record_id: 'rec-profile',
+            capture: {
+              operation_id: item.operation_id,
+              record_id: 'rec-profile',
+              mode: 'automatic',
+              job_id: item.job_id,
+              confirmed_at: new Date().toISOString(),
+            },
+          },
+        ],
+      };
+    },
+    readLeads: async () => leads,
+  });
+  try {
+    const job = manager.create({ ...input, target_count: 1 }, 'profile-counts-target');
+    await manager.work(job.id);
+    const done = manager.get(job.id);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.reason, 'target_reached');
+    assert.equal(done.inserted, 1);
+    assert.equal(done.rows[0].profile_identity, true);
+    assert.equal(done.rows[0].result, 'inserted');
+    assert.equal(done.rows[0].inserted_new, true);
+    assert.equal(done.searchStats[0].inserted, 1);
+  } finally {
+    manager.close();
+  }
+});
+
+test('档案身份载体域名不同于来源域名时仍按档案记录计入目标', async () => {
+  const leads = [];
+  const { manager } = harness({
+    identityVersion: 'registered-operator-v1',
+    discover: async () => ({
+      candidates: [
+        {
+          source_url: 'https://directory.example.org/company/acme',
+          source_title: 'Sunset Interiors',
+        },
+      ],
+    }),
+    research: async (_input, item) => {
+      leads.push({
+        id: 'rec-profile',
+        name: 'Sunset Interiors',
+        website: '',
+        market: 'United States',
+        identitySource: 'profile',
+      });
+      return {
+        新增: 1,
+        execution_id: '1',
+        identity_source: 'profile',
+        明细: [
+          {
+            source_url: 'https://facebook.com/sunsetinteriorsnz',
+            result: 'inserted',
+            record_id: 'rec-profile',
+            capture: {
+              operation_id: item.operation_id,
+              record_id: 'rec-profile',
+              mode: 'automatic',
+              job_id: item.job_id,
+              confirmed_at: new Date().toISOString(),
+            },
+          },
+        ],
+      };
+    },
+    readLeads: async () => leads,
+  });
+  try {
+    const job = manager.create({ ...input, target_count: 1 }, 'profile-carrier-domain-differs');
+    await manager.work(job.id);
+    const done = manager.get(job.id);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.reason, 'target_reached');
+    assert.equal(done.inserted, 1);
+    assert.equal(done.rows[0].profile_identity, true);
+    assert.equal(done.rows[0].result, 'inserted');
+    assert.equal(done.rows[0].inserted_new, true);
+  } finally {
+    manager.close();
+  }
+});
+
+test('待核实不计入新增目标，候选耗尽不误判达标', async () => {
+  const { manager } = harness({
+    discover: async () => ({
+      candidates: [
+        { source_url: 'https://review-one.example/' },
+        { source_url: 'https://review-two.example/' },
+      ],
+    }),
+    research: async () => ({
+      outcome: 'review',
+      reason: '客户类型待核实',
+      research: { review_required: true, customer_type_match: 'unknown' },
+    }),
+  });
+  try {
+    const job = manager.create({ ...input, target_count: 1 }, 'review-not-target');
+    await manager.work(job.id);
+    const done = manager.get(job.id);
+    assert.equal(done.status, 'partial');
+    assert.notEqual(done.reason, 'target_reached');
+    assert.equal(done.inserted, 0);
+    assert.equal(done.review, 2);
+    assert.equal(done.searchStats[0].inserted, 0);
+    assert.equal(done.searchStats[0].review, 2);
+  } finally {
+    manager.close();
+  }
+});
+
+test('达标即停止派发，不再研究剩余候选', async () => {
+  let researched = 0;
+  const { manager, leads } = harness({
+    discover: async () => ({
+      candidates: Array.from({ length: 8 }, (_, n) => ({
+        source_url: `https://stop-${n}.example.org/`,
+      })),
+    }),
+    research: async (_input, item) => {
+      researched++;
+      const id = 'rec-' + item.domain;
+      leads.push({ id, name: item.domain, website: item.source_url });
+      return {
+        新增: 1,
+        execution_id: '1',
+        明细: [{ source_url: item.source_url, result: 'inserted', record_id: id }],
+      };
+    },
+  });
+  try {
+    const job = manager.create({ ...input, target_count: 3 }, 'stop-at-target');
+    await manager.work(job.id);
+    const done = manager.get(job.id);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.reason, 'target_reached');
+    assert.equal(done.inserted, 3);
+    assert.equal(done.researched, 3);
+    assert.equal(researched, 3);
+  } finally {
+    manager.close();
+  }
+});
+
+function replayHarness(extra = {}) {
+  const leads = [];
+  const researched = [];
+  const discovered = [];
+  let num = 0;
+  const manager = new BatchJobs({
+    schedule: false,
+    discover: async () => {
+      discovered.push('search');
+      return { candidates: [] };
+    },
+    research: async (_input, item) => {
+      researched.push({ url: item.source_url, item });
+      const id = 'rec' + item.domain;
+      leads.push({ id, name: item.domain, website: item.source_url });
+      return {
+        新增: 1,
+        execution_id: '1',
+        handoff: readyHandoff(item.source_url),
+        明细: [{ source_url: item.source_url, result: 'inserted', record_id: id }],
+      };
+    },
+    status: async () => ({ settled: false }),
+    readLeads: async () => leads,
+    ...extra,
+  });
+  return { manager, leads, researched, discovered };
+}
+const replaySeed = (manager, id, rows) => {
+  const job = manager.create({ ...input, target_count: 1 }, id);
+  job.rows = rows;
+  manager.save(job);
+  return job;
+};
+
+test('待核实重放按存量字段分流到四个原因', () => {
+  assert.equal(
+    reviewReplayLane({ result: 'review', review_kind: 'collection_failed' }),
+    'collection_failed',
+  );
+  assert.equal(
+    reviewReplayLane({
+      result: 'review',
+      collection_attempts: [{ status: 'timeout' }, { status: 'blocked', http_status: 403 }],
+    }),
+    'collection_failed',
+  );
+  assert.equal(reviewReplayLane({ result: 'review', retry_count: 3 }), 'collection_failed');
+  assert.equal(
+    reviewReplayLane({ result: 'review', review_kind: 'missing_evidence' }),
+    'missing_evidence',
+  );
+  assert.equal(
+    reviewReplayLane({ result: 'review', reason: '官网主体或窗饰产品关联尚未核实' }),
+    'missing_evidence',
+  );
+  assert.equal(
+    reviewReplayLane({
+      result: 'review',
+      discovery_profile_url: 'https://linkedin.com/company/acme',
+    }),
+    'third_party_profile',
+  );
+  assert.equal(
+    reviewReplayLane({
+      result: 'review',
+      reason: '现有来源为第三方贸易/平台档案或其他非官网页面，不是企业官网',
+    }),
+    'third_party_profile',
+  );
+  assert.equal(
+    reviewReplayLane({ result: 'review', reason: '发现多个可能对应的官网，经营主体归属待核实' }),
+    'subject_conflict',
+  );
+  assert.equal(
+    reviewReplayLane({ result: 'review', reason: '官网经营主体证据不足或存在冲突' }),
+    'subject_conflict',
+  );
+  assert.equal(reviewReplayLane({ result: 'inserted' }), null);
+  assert.equal(reviewReplayLane(null), null);
+});
+
+test('重放只读 result=review 行，按已存 source_url 重研究且不触发搜索，主体消歧跳过', async () => {
+  const { manager, researched, discovered } = replayHarness({
+    research: async (_input, item) => {
+      researched.push(item.source_url);
+      return { outcome: 'review', reason: '仍需核实' };
+    },
+  });
+  try {
+    const job = replaySeed(manager, 'replay-seed-read', [
+      { result: 'inserted', source_url: 'https://done.example/', domain: 'done.example' },
+      {
+        result: 'review',
+        review_kind: 'collection_failed',
+        source_url: 'https://fail.example/',
+        domain: 'fail.example',
+      },
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://product.example/',
+        domain: 'product.example',
+      },
+      {
+        result: 'review',
+        reason: '发现多个可能对应的官网，经营主体归属待核实',
+        source_url: 'https://conflict.example/',
+        domain: 'conflict.example',
+      },
+    ]);
+    const summary = await manager.replayReviews({ jobId: job.id });
+    assert.deepEqual(researched.sort(), ['https://fail.example/', 'https://product.example/']);
+    assert.deepEqual(discovered, []);
+    assert.equal(summary.total, 3);
+    assert.equal(summary.recovered, 0);
+    assert.equal(summary.remaining.collection_failed, 1);
+    assert.equal(summary.remaining.missing_evidence, 1);
+    assert.equal(summary.remaining.subject_conflict, 1);
+    const conflict = manager
+      .get(job.id)
+      .rows.find((r) => r.source_url === 'https://conflict.example/');
+    assert.equal(conflict.replay_result, 'skipped');
+    assert.equal(conflict.replayed, true);
+  } finally {
+    manager.close();
+  }
+});
+
+test('重放去重走主库：已在库跳过、黑名单丢弃、写库读回确认', async () => {
+  const { manager, leads } = replayHarness({
+    research: async (_input, item) => {
+      if (item.source_url === 'https://blacklist.example/') {
+        return { outcome: 'rejected', reason: '命中历史排除记录', research: { ok: false } };
+      }
+      if (item.source_url === 'https://existing.example/') {
+        return {
+          outcome: 'no_new_candidates',
+          reason: '该企业已在飞书收录',
+          skipped_existing_count: 1,
+          skipped_existing: [
+            { domain: 'existing.example', url: item.source_url, record_id: 'rec-existing' },
+          ],
+        };
+      }
+      const id = 'rec' + item.domain;
+      leads.push({ id, name: item.domain, website: item.source_url });
+      return {
+        新增: 1,
+        明细: [{ source_url: item.source_url, result: 'inserted', record_id: id }],
+      };
+    },
+  });
+  try {
+    const job = replaySeed(manager, 'replay-seed-dedup', [
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://fresh.example/',
+        domain: 'fresh.example',
+      },
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://existing.example/',
+        domain: 'existing.example',
+      },
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://blacklist.example/',
+        domain: 'blacklist.example',
+      },
+    ]);
+    const summary = await manager.replayReviews({ jobId: job.id });
+    const rows = manager.get(job.id).rows;
+    const fresh = rows.find((r) => r.source_url === 'https://fresh.example/');
+    const existing = rows.find((r) => r.source_url === 'https://existing.example/');
+    const blacklist = rows.find((r) => r.source_url === 'https://blacklist.example/');
+    assert.equal(summary.recovered, 1);
+    assert.equal(fresh.replay_result, 'recovered');
+    assert.equal(existing.replay_result, 'duplicate');
+    assert.equal(blacklist.replay_result, 'dropped');
+    assert.equal(summary.remaining.missing_evidence, 0);
+  } finally {
+    manager.close();
+  }
+});
+
+test('重放超过重试上限仍回待核实并标记已重放', async () => {
+  const { manager } = replayHarness({
+    research: async () => ({ outcome: 'review', reason: '仍未核实' }),
+  });
+  try {
+    const job = replaySeed(manager, 'replay-seed-cap', [
+      {
+        result: 'review',
+        review_kind: 'collection_failed',
+        source_url: 'https://cap.example/',
+        domain: 'cap.example',
+        replay_retry_count: 3,
+      },
+    ]);
+    const summary = await manager.replayReviews({ jobId: job.id });
+    const row = manager.get(job.id).rows[0];
+    assert.equal(row.replay_result, 'cap_exceeded');
+    assert.equal(row.replayed, true);
+    assert.equal(summary.remaining.collection_failed, 1);
+    assert.equal(summary.recovered, 0);
+  } finally {
+    manager.close();
+  }
+});
+
+test('重放汇总输出：救回入库数、各原因回收率、剩余待核实原因分布', async () => {
+  const { manager, leads } = replayHarness({
+    research: async (_input, item) => {
+      if (item.source_url.includes('still-')) return { outcome: 'review', reason: '仍需核实' };
+      const id = 'rec' + item.domain;
+      leads.push({ id, name: item.domain, website: item.source_url });
+      return {
+        新增: 1,
+        明细: [{ source_url: item.source_url, result: 'inserted', record_id: id }],
+      };
+    },
+  });
+  try {
+    const job = replaySeed(manager, 'replay-seed-summary', [
+      {
+        result: 'review',
+        review_kind: 'collection_failed',
+        source_url: 'https://rescued.example/',
+        domain: 'rescued.example',
+      },
+      {
+        result: 'review',
+        review_kind: 'collection_failed',
+        source_url: 'https://still-collection.example/',
+        domain: 'still-collection.example',
+      },
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://rescued-missing.example/',
+        domain: 'rescued-missing.example',
+      },
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://still-review.example/',
+        domain: 'still-review.example',
+      },
+    ]);
+    const summary = await manager.replayReviews({ jobId: job.id });
+    assert.equal(summary.total, 4);
+    assert.equal(summary.recovered, 2);
+    assert.equal(summary.byLane.collection_failed.total, 2);
+    assert.equal(summary.byLane.collection_failed.recovered, 1);
+    assert.equal(summary.byLane.collection_failed.recoveryRate, 0.5);
+    assert.equal(summary.byLane.missing_evidence.total, 2);
+    assert.equal(summary.byLane.missing_evidence.recovered, 1);
+    assert.deepEqual(summary.remaining, {
+      collection_failed: 1,
+      missing_evidence: 1,
+      third_party_profile: 0,
+      subject_conflict: 0,
+    });
+  } finally {
+    manager.close();
+  }
+});
+
+test('重放支持按市场与配额分批执行', async () => {
+  const { manager, researched } = replayHarness({
+    research: async (_input, item) => {
+      researched.push(item.source_url);
+      return { outcome: 'review', reason: '仍需核实' };
+    },
+  });
+  try {
+    const us = manager.create({ ...input, country: 'United States', target_count: 1 }, 'replay-us');
+    us.rows = [
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://us-a.example/',
+        domain: 'us-a.example',
+      },
+    ];
+    manager.save(us);
+    const ca = manager.create({ ...input, country: 'Canada', target_count: 1 }, 'replay-ca');
+    ca.rows = [
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://ca-a.example/',
+        domain: 'ca-a.example',
+      },
+    ];
+    manager.save(ca);
+    // 按市场只处理 US；配额限制单次派发数量。
+    const summary = await manager.replayReviews({ country: 'United States', limit: 10 });
+    assert.deepEqual(researched, ['https://us-a.example/']);
+    assert.equal(summary.total, 1);
+  } finally {
+    manager.close();
+  }
 });

@@ -3,6 +3,7 @@ import { normalizePhoneLines, selectBusinessPhones } from './phone-format.mjs';
 import {
   businessProductRelation,
   countryMatches,
+  distinctWindowCategoryHits,
   hasConflictingProductUse,
   supportsWindowUse,
   windowProductDirections,
@@ -716,10 +717,31 @@ export function parseCompanyResearch(
   );
   const productEvidence = catalogFacts.filter(supportsWindowUse);
   const eligibleProducts = productEvidence.map((f) => f.value);
-  const product_relation =
+  // 放宽仅用于模型未点名任何产品的场景；点名后因来源/引文被否仍走既有判定。
+  const namedProducts = (
+    Array.isArray(raw.products) ? raw.products : raw.products ? [raw.products] : []
+  ).filter((entry) => {
+    const value = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry.value : entry;
+    return (
+      value !== null &&
+      value !== undefined &&
+      value !== '' &&
+      (!Array.isArray(value) || value.length > 0)
+    );
+  });
+  let product_relation =
     catalogFacts.length && catalogFacts.every((f) => f.window_use === 'other')
       ? { status: 'not_matched', kind: null }
       : businessProductRelation(eligibleProducts, target);
+  // 全部窗饰业务不再要求模型点名具体产品：正文逐字命中两个不同品类词即可 matched。
+  if (
+    isAllProductScope(target) &&
+    !namedProducts.length &&
+    product_relation.status !== 'matched' &&
+    distinctWindowCategoryHits(pages.map((page) => page.text).join('\n')) >= 2
+  ) {
+    product_relation = { status: 'matched', kind: 'catalog_related' };
+  }
   const product_match = product_relation.status;
   const allMarkets = target.country === WORLDWIDE_COUNTRY;
   const locations = facts.flatMap(({ field, value, quote, source_url }) => {

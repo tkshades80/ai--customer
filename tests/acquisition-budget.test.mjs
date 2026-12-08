@@ -10,6 +10,9 @@ import {
   createAcquisitionResourceGate,
 } from '../server/acquisition-budget.mjs';
 import { AcquisitionStore } from '../server/acquisition-store.mjs';
+
+// 企业官网入库后只保存根域（origin），断言用标准 URL origin 作为独立预期。
+const originOf = (url) => new URL(url).origin;
 import { acquisitionIdentityVersion } from '../server/acquisition-subject.mjs';
 import { acquisitionWorkflowFor } from '../server/acquisition-workflow.mjs';
 import { BatchJobs } from '../server/batch-jobs.mjs';
@@ -407,7 +410,7 @@ test('正常任务接口两次额度暂停均保留编号，增加额度后实�
     const { leads } = await (await fetch(root + '/leads/real/list')).json();
     assert.deepEqual(
       leads.map((lead) => [lead.name, lead.website]),
-      [[name, website]],
+      [[name, originOf(website)]],
     );
   });
 });

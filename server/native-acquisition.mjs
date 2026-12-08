@@ -20,7 +20,7 @@ import {
   configuredPlatformMatch,
   socialPlatform,
 } from './acquisition-platforms.mjs';
-import { productTerms } from '../src/domain/acquisition-products.mjs';
+import { isAllProductScope, productTerms } from '../src/domain/acquisition-products.mjs';
 import {
   applyRegionalOperator,
   archivedTradingName,
@@ -88,8 +88,16 @@ import {
   thirdPartySupplierProfile,
 } from './website-identity.mjs';
 import { calculateHandoffReadiness } from './handoff-readiness.mjs';
-import { attributes, readPublicHtml, websiteRedirectUrl, websiteUrl } from './branding.mjs';
 import {
+  attributes,
+  profileFirstLevelPath,
+  readPublicHtml,
+  websiteOrigin,
+  websiteRedirectUrl,
+  websiteUrl,
+} from './branding.mjs';
+import {
+  planProductPages,
   planWebsiteContactPages,
   planWebsitePages,
   combineWebsiteEvidence,
@@ -135,12 +143,13 @@ import {
   isExcludedAcquisitionLocation,
   websiteAdmissionVersion,
 } from './customer-eligibility.mjs';
-import { pageRelevance } from './relevance.mjs';
+import { distinctWindowCategoryHits, normalizeCountry, pageRelevance } from './relevance.mjs';
 import { validateTarget } from './search-target.mjs';
 import {
   acquisitionMarkets,
   worldwideAcquisitionCountryNames,
   countryFor,
+  countryForms,
   WORLDWIDE_COUNTRY,
 } from '../src/domain/country-catalog.ts';
 import { unifiedExecutionVersion } from './search-plan.mjs';
@@ -149,6 +158,7 @@ import {
   assessmentId,
   assessmentRating,
   formatAssessmentEvidence,
+  formatAssessmentReason,
   ASSESSMENT_RULE_VERSION,
 } from './customer-assessment.mjs';
 import { AssessmentService } from './assessment-service.mjs';
@@ -156,6 +166,7 @@ import {
   BUSINESS_SCHEMA_VERSION,
   assessmentSummaryFields,
   canonicalCustomerFields,
+  customerProfileUrl,
   customerSource,
   customerWebsite,
   fieldValue,
@@ -164,6 +175,8 @@ import {
 } from './customer-fields.mjs';
 
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
+// 采集阶段从首页导航按规则补抓的产品/分类页上限。
+const PRODUCT_PAGE_COLLECTION_LIMIT = 3;
 const interrupted = () =>
   Object.assign(new Error('执行已在安全边界暂停'), { code: 'ACQUISITION_INTERRUPTED' });
 const paidUnknown = () =>
@@ -273,6 +286,55 @@ function profileName(value) {
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
+}
+
+// 正文逐字命中国家的常见形式：多词英文名按子串，短代码按整词，中文名按子串。
+// 页面使用 USA/US/UK 等简称或本地语言名称时仍能命中，避免档案身份救回被属地误拒。
+function countryBodyMatch(normalizedBody, country) {
+  const tokens = normalizedBody.split(' ').filter(Boolean);
+  const normalized = (form) =>
+    String(form || '')
+      .normalize('NFKC')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  return countryForms(country).some((form) => {
+    const value = normalized(form);
+    if (!value) return false;
+    if (/^[a-z]+$/.test(value)) return tokens.includes(value);
+    return normalizedBody.includes(value);
+  });
+}
+
+// 档案身份（无独立官网）判定：主页正文逐字命中公司名 + 属地/国家 + 窗饰品类别词。
+// 仅作为受控兜底，不改变“官网优先”的准入哲学；命中后评级强制 B/C、默认不自动首发。
+export function profileIdentityMatch({ text, name, country }) {
+  const body = String(text || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const compact = (value) =>
+    String(value || '')
+      .normalize('NFKC')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  const normalizedBody = compact(body);
+  const companyName = profileName(name);
+  if (!body || !companyName) return null;
+  if (!normalizedBody.includes(companyName)) return null;
+  const countryLabel = normalizeCountry(country);
+  if (!countryLabel || !countryBodyMatch(normalizedBody, country)) return null;
+  const categoryHits = distinctWindowCategoryHits(body);
+  if (categoryHits < 1) return null;
+  return {
+    name,
+    country: countryLabel,
+    categoryHits,
+    grade: categoryHits >= 2 ? 'B' : 'C',
+  };
 }
 
 function profileWebsite(result) {
@@ -1559,7 +1621,7 @@ export class NativeAcquisition {
               const verification =
                 response.verification_required || humanVerificationPage(response.html || '');
               if (unified && (verification || [401, 403].includes(httpStatus))) {
-                if (!contactOnly && httpStatus === 403 && url.href === original)
+                if (!contactOnly && (httpStatus === 403 || verification) && url.href === original)
                   fallbackEligible.add(original);
                 status = 'blocked';
                 blocked.add(original);
@@ -1646,7 +1708,7 @@ export class NativeAcquisition {
       if (
         this.env.ACQUISITION_SCRAPLING_ENABLED !== 'true' ||
         browserVisited.size >= 2 ||
-        blocked.has(original) ||
+        (blocked.has(original) && !fallbackEligible.has(original)) ||
         browserVisited.has(original) ||
         diskDeferred.has(original) ||
         rateLimited(original) ||
@@ -2196,6 +2258,28 @@ export class NativeAcquisition {
           incomplete_urls: [...failures],
         },
       );
+    // 采集阶段按规则补抓产品/分类页：仅在全部窗饰业务范围，从首页导航/链接里
+    // 挑出产品类链接，复用既有读取流程补抓最多 N 页并纳入研究输入，供模型提取产品事实。
+    if (isAllProductScope(target)) {
+      const homeEntry = pages.find((entry) => !entry.contactOnly && entry.content);
+      if (homeEntry) {
+        const budget = Math.max(0, initialBudget - visited.size);
+        if (budget > 0) {
+          const productPages = planProductPages(homeEntry.url, homeEntry.content, {
+            limit: PRODUCT_PAGE_COLLECTION_LIMIT,
+          })
+            .filter((url) => !visited.has(url) && !resolved.has(url))
+            .slice(0, budget);
+          if (productPages.length)
+            await readPlanned(
+              undefined,
+              visited.size + productPages.length,
+              'product_page',
+              productPages,
+            );
+        }
+      }
+    }
     const result = () => {
       const captured = [...researchPages.values()];
       const originalChars = captured.reduce((sum, page) => sum + page.text.length, 0);
@@ -2391,6 +2475,7 @@ export class NativeAcquisition {
       ...(operation.collection_gaps?.length ? { collection_gaps: operation.collection_gaps } : {}),
       ...(operation.research_trace ? { research_trace: operation.research_trace } : {}),
       ...(operation.discovery_sources ? { discovery_sources: operation.discovery_sources } : {}),
+      ...(operation.identity_source ? { identity_source: operation.identity_source } : {}),
       明细: row ? [row] : [],
     };
   }
@@ -2609,6 +2694,10 @@ export class NativeAcquisition {
           : [];
         this.store.save(op);
         if (resolution.status === 'unresolved') {
+          // 主体查找未取得独立官网（含竞争官网、外部发布者介绍页）时保持人工待核实，
+          // 不在此自动按档案身份入库：这类页面是第三方对企业的描述，不能充当身份载体。
+          // 档案身份（无官网）救回仅适用于来源本身就是社媒主页/名录页的候选，
+          // 由下方“来源不是独立官网”的入口处理。
           const reason =
             resolution.reason === 'competing_websites'
               ? '发现多个可能对应的官网，经营主体归属待核实'
@@ -2646,6 +2735,13 @@ export class NativeAcquisition {
         (item.discovery_profile_url && !item.discovery_profile_name) ||
         !companyWebsiteSourceUrl(item.source_url, { title: item.source_title })
       ) {
+        if (unified && !item.target_record_id) {
+          const profileIdentity = await this.ingestProfileIdentity(op, input, item, {
+            check,
+            signal,
+          });
+          if (profileIdentity) return profileIdentity;
+        }
         const reason =
           '现有来源为第三方贸易/平台档案或其他非官网页面，不是企业官网；尚未核实企业独立官网，本轮不据此判定高等级';
         if (item.target_record_id)
@@ -3475,7 +3571,7 @@ export class NativeAcquisition {
           { allPublishedPhones: unified && !item.phone_only },
         ),
         来源链接: customerSource(old?.fields || {}) || item.source_url,
-        企业官网: item.source_url,
+        企业官网: websiteOrigin(item.source_url),
         最近研究时间: Date.now(),
       };
       if (this.feishu.localFirst && !item.phone_only && page.website_metadata.social?.length) {
@@ -3595,12 +3691,31 @@ export class NativeAcquisition {
           review_required: true,
           incomplete_reason: error.message,
         };
+        // Human verification, explicit access denial and blocked/empty pages
+        // still need human judgement; transient collection failures (timeout,
+        // rate limit, worker crash, unknown provider receipt) enter the distinct
+        // 采集失败 state and are retried automatically on later rounds.
+        const blocked = op.collection_attempts.some(
+          ({ failure_reason, http_status, status }) =>
+            failure_reason === 'human_verification' ||
+            failure_reason === 'origin_access_denied' ||
+            [401, 403].includes(http_status) ||
+            status === 'blocked',
+        );
+        const retryableCollectionFailure =
+          !review &&
+          !item.target_record_id &&
+          !blocked &&
+          op.collection_attempts.some(
+            ({ failure_reason, http_status }) =>
+              Boolean(failure_reason) || [429, 500, 502, 503, 504].includes(http_status),
+          );
         return this.store.complete(
           op,
           this.output(op, {
             research: op.research,
             reason: error.message,
-            outcome: 'review',
+            outcome: retryableCollectionFailure ? 'collection_failed' : 'review',
           }),
         ).output;
       }
@@ -4595,6 +4710,120 @@ export class NativeAcquisition {
       op.fields['评级依据'] = op.assessment.reason;
     return this.writePreparedAssessment(op);
   }
+  // 档案身份（无独立官网）：主页正文逐字命中公司名 + 属地 + 窗饰品类别词时受控入库。
+  // 评级强制 B/C（绝不 A），默认不自动首发；官网字段留空，主页链接只存首级路径。
+  async ingestProfileIdentity(op, input, item, { check = () => {}, signal } = {}) {
+    if (item.target_record_id) return null;
+    const profile = websiteUrl(
+      item.discovery_profile_url ||
+        item.third_party_profile_url ||
+        item.social_profile_url ||
+        item.source_url,
+    );
+    const name = item.discovery_profile_name || item.directory_name || item.source_title || '';
+    if (!profile || !name) return null;
+    const profileUrl = profileFirstLevelPath(profile.href);
+    if (!profileUrl) return null;
+    let text = '';
+    try {
+      const response = await this.readPage(profile, signal);
+      if (response.redirect) {
+        const next = websiteRedirectUrl(response.redirect, profile);
+        if (next) {
+          const follow = await this.readPage(next, signal);
+          text = researchPageText(follow.html || '');
+        }
+      } else {
+        text = researchPageText(response.html || '');
+      }
+    } catch {
+      return null;
+    }
+    const match = profileIdentityMatch({
+      text,
+      name,
+      country: item.target_country || input.country,
+    });
+    if (!match) return null;
+    check();
+    const country = countryFor(match.country)?.name || input.country;
+    op.identity_source = 'profile';
+    op.research = {
+      source_url: profile.href,
+      company_name: name,
+      company_identity: {
+        name,
+        website_name: null,
+        legal_name: null,
+        aliases: [],
+        status: 'unverified',
+        evidence: [],
+      },
+      entity_type: 'business',
+      actual_country: country,
+      products: [],
+      facts: [],
+      assessment_opportunities: [],
+      product_match: 'matched',
+      eligibility: { status: 'insufficient_evidence', code: 'official_site_missing' },
+      review_required: false,
+      identity_source: 'profile',
+      profile_url: profileUrl,
+    };
+    op.assessment = {
+      id: assessmentId(this.assessments.scope, op.id),
+      ruleVersion: ASSESSMENT_RULE_VERSION,
+      evaluatedAt: new Date().toISOString(),
+      source: 'profile_identity',
+      identity_source: 'profile',
+      website: '',
+      profileUrl,
+      companyName: name,
+      target: { product: input.product, country: input.country },
+      grade: match.grade,
+      status: match.grade === 'B' ? '可开发' : '低投入开发',
+      matchLevel: '潜在匹配',
+      prioritySignals: [],
+      score: 0,
+      complete: false,
+      direction: null,
+      product: input.product,
+      dimensions: {},
+      missing: ['无独立官网，按档案身份入库'],
+      opportunities: [],
+      facts: [],
+      entityType: 'business',
+      checkedUrls: [profile.href],
+      assumed: false,
+      incompleteReason: null,
+      supplyOpportunity: null,
+    };
+    op.assessment.reason = formatAssessmentReason(op.assessment);
+    op.stage = 'prepare';
+    op.action = 'insert';
+    op.recordId = undefined;
+    op.source_url = profile.href;
+    const raw = {
+      公司名称: name,
+      国家: country,
+      来源链接: profile.href,
+      画像JSON: JSON.stringify({ identity_source: 'profile', profile_url: profileUrl }),
+      首次发现时间: Date.now(),
+      开发状态: '待开发',
+      最近研究时间: Date.now(),
+      用户评级: assessmentRating(op.assessment),
+    };
+    const definitions = await this.feishu.fields();
+    if (definitions.some((f) => f.field_name === '评级依据' && f.type === 1))
+      raw['评级依据'] = op.assessment.reason;
+    const fields = this.feishu.localFirst
+      ? encodeCustomerFields(raw, definitions)
+      : encodeResearchFields(raw, definitions);
+    if (!Object.keys(fields).length) throw new Error('没有可更新字段');
+    op.fields = fields;
+    this.store.save(op);
+    return await this.writePreparedAssessment(op);
+  }
   async writePreparedAssessment(op) {
     if (op.action === 'insert') {
       const stopped = this.stopForAcquisitionLocation(op, fieldText(fieldValue(op.fields, '国家')));
@@ -4620,6 +4849,7 @@ export class NativeAcquisition {
     if (
       op.action === 'insert' &&
       op.admission_version === websiteAdmissionVersion &&
+      op.identity_source !== 'profile' &&
       (op.research?.eligibility?.status !== 'eligible' ||
         op.research?.product_match !== 'matched' ||
         op.research?.activity_verification?.result !== 'relevant' ||
@@ -4665,9 +4895,16 @@ export class NativeAcquisition {
   async verify(op) {
     if (!op.recordId) return false;
     const record = await this.feishu.record(op.recordId);
-    if (op.acquisition && acquisitionUrl(customerWebsite(record)) !== acquisitionUrl(op.source_url))
-      return false;
-    if (domainKey(customerWebsite(record)) !== domainKey(op.source_url)) return false;
+    if (op.identity_source === 'profile') {
+      if (
+        customerWebsite(record) ||
+        customerProfileUrl(record) !== (op.assessment?.profileUrl || op.research?.profile_url || '')
+      )
+        return false;
+    } else {
+      // 企业官网已规范为根域（origin），读回校验按域名比对，不再要求整条网址一致。
+      if (domainKey(customerWebsite(record)) !== domainKey(op.source_url)) return false;
+    }
     const fields = this.feishu.localFirst
       ? op.fields
       : encodeCustomerFields(op.fields, await this.feishu.fields());

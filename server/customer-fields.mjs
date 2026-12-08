@@ -186,8 +186,29 @@ export function encodeCustomerFields(fields, definitions = []) {
   return encoded;
 }
 
+const customerProfileJson = (recordOrFields = {}) => {
+  const fields = recordOrFields.fields || recordOrFields;
+  try {
+    return JSON.parse(text(fieldValue(fields, '画像JSON')) || '{}');
+  } catch {
+    return {};
+  }
+};
+
+// 档案身份（无独立官网）：身份载体为主页，`企业官网` 留空。
+export function customerIdentitySource(recordOrFields = {}) {
+  return customerProfileJson(recordOrFields).identity_source === 'profile' ? 'profile' : undefined;
+}
+
+export function customerProfileUrl(recordOrFields = {}) {
+  const value = customerProfileJson(recordOrFields).profile_url;
+  return typeof value === 'string' ? value : '';
+}
+
 export function customerWebsite(recordOrFields = {}) {
   const fields = recordOrFields.fields || recordOrFields;
+  // 无独立官网的档案身份不把来源链接当作官网域名，避免按主页域名误判去重。
+  if (customerIdentitySource(fields) === 'profile') return '';
   const websiteText = (value) =>
     value && !Array.isArray(value) && typeof value === 'object'
       ? String(value.link || value.text || '').trim()
