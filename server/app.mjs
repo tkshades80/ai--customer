@@ -1493,6 +1493,22 @@ export function createApp({
           url.searchParams.get('view') === 'active'
         )
           return json(response, 200, { jobs: jobs().activeJobTargets() });
+        if (url.pathname === `${prefix}/replay` && request.method === 'POST') {
+          if (!provider.info.configured)
+            throw new ApiError(503, '获客执行引擎尚未配置，请检查接入状态');
+          if (isMaintaining()) throw new ApiError(503, '系统正在发布维护，请稍后重试');
+          const body = await readJson(request);
+          return json(
+            response,
+            200,
+            await jobs().replayReviews({
+              jobId: body.job_id,
+              country: body.country,
+              lane: body.lane,
+              limit: body.limit,
+            }),
+          );
+        }
         if (url.pathname === `${prefix}/jobs` || url.pathname.startsWith(`${prefix}/jobs/`)) {
           const suffix = url.pathname.slice(`${prefix}/jobs`.length).split('/').filter(Boolean);
           plans().recoverAuthorizations();

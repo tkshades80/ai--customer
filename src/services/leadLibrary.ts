@@ -77,6 +77,9 @@ export interface Prospect {
   email: string;
   phone: string;
   website: string;
+  // 档案身份（无独立官网）：身份载体与主页链接。后端未写入时保持 undefined，界面按原样显示。
+  identitySource?: 'website' | 'profile';
+  profileUrl?: string;
   source: string;
   evidence: string;
   facts: { field: string; value: string; quote: string; source_url?: string }[];

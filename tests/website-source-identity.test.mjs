@@ -140,6 +140,25 @@ test('监管与统计资料在研究前过滤，企业新闻和政府采购候�
   );
 });
 
+test('名录站黑名单与品牌主机正则过滤，真实企业域名仍通过', () => {
+  const result = selectWebsiteCandidates([
+    { url: 'https://www.thomasnet.com/supplier/acme-shades', title: 'Acme Shades' },
+    { url: 'https://zoominfo.co.uk/companies/acme-blinds', title: 'Acme Blinds' },
+    { url: 'https://shadeboys.com/', title: 'Shade Boys | Custom Window Treatments' },
+  ]);
+  assert.deepEqual(
+    result.candidates.map((row) => row.domain),
+    ['shadeboys.com'],
+  );
+  assert.deepEqual(
+    result.filtered_sources.map(({ url, reason }) => [url, reason]),
+    [
+      ['https://www.thomasnet.com/supplier/acme-shades', '第三方平台或目录'],
+      ['https://zoominfo.co.uk/companies/acme-blinds', '第三方平台或目录'],
+    ],
+  );
+});
+
 test('直接研究已知监管资料时不抓网页、不调用模型或写客户', async () => {
   const service = new NativeAcquisition({
     env,

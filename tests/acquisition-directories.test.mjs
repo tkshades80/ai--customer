@@ -8,6 +8,9 @@ import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { withApp } from './helpers/http.mjs';
 import { parseDirectoryImport, readDirectoryFiles } from '../src/pages/directoryPrototypeModel.ts';
 
+// 企业官网入库后只保存根域（origin），断言用标准 URL origin 作为独立预期。
+const originOf = (url) => new URL(url).origin;
+
 const markets = [
   ['Australia', 'wsaa', 'Harbour', 'Coast'],
   ['United Kingdom', 'bbsa', 'North', 'Moor'],
@@ -222,7 +225,7 @@ async function run(
         const initial = (await (await fetch(api + '/leads/real/list')).json()).leads;
         assert.deepEqual(
           initial.map((l) => l.website),
-          [baselineSite.website],
+          [originOf(baselineSite.website)],
         );
         seeding = false;
       }
@@ -267,7 +270,10 @@ for (const [country, id] of markets.slice(0, 2))
       queries.filter((query) => !query.startsWith('site:')),
       [],
     );
-    assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
+    assert.deepEqual(
+      leads.map((l) => l.website).sort(),
+      expectedWebsites[country].map(originOf).toSorted(),
+    );
     assert.equal(
       job.rows.filter((r) => r.result === 'review' || r.result === 'rejected').length,
       1,
@@ -290,7 +296,10 @@ test('待授权、目录故障、名额耗尽和无配置市场各自回退关�
     ['Canada', sources, 'absent'],
   ]) {
     const { job, leads, queries } = await run(t, country, config);
-    assert.deepEqual(leads.map((l) => l.website).sort(), expectedWebsites[country].toSorted());
+    assert.deepEqual(
+      leads.map((l) => l.website).sort(),
+      expectedWebsites[country].map(originOf).toSorted(),
+    );
     const discoveryQueries = queries.filter((query) => !query.startsWith('site:'));
     assert.ok(discoveryQueries.length > 0 && discoveryQueries.every((q) => q.includes(country)));
     const directory = job.searchStats.find((m) => m.directory_id);
@@ -311,7 +320,10 @@ test('错绑名录候选待核实，同网址独立关键词命中仍按实际�
     },
   ];
   const { job, leads, details } = await run(t, 'Australia', config);
-  assert.deepEqual(leads.map((l) => l.website).sort(), [harbour.website, coast.website].sort());
+  assert.deepEqual(
+    leads.map((l) => l.website).sort(),
+    [originOf(harbour.website), originOf(coast.website)].sort(),
+  );
   assert.ok(job.rows.some((r) => r.result === 'review' && r.directory_name === 'Unrelated Travel'));
   assert.ok(
     job.rows.some((r) => r.name === 'No Site Ltd' && r.result === 'review'),
@@ -329,7 +341,7 @@ test('所有国家的定时任务按实际子市场路由，缺少名录的国�
   const { job, leads } = await run(t, 'worldwide', sources, { scheduled: true, target: 6 });
   assert.deepEqual(
     leads.map((l) => l.website).sort(),
-    Object.values(expectedWebsites).flat().sort(),
+    Object.values(expectedWebsites).flat().map(originOf).sort(),
   );
   assert.deepEqual(
     job.searchStats
@@ -419,7 +431,10 @@ test('澳洲品牌展厅按名称与城市定位独立主体，跨门店与其�
       keywordSites,
       pageset,
     });
-    assert.deepEqual(leads.map((l) => l.website).sort(), wanted.map((s) => s.website).sort());
+    assert.deepEqual(
+      leads.map((l) => l.website).sort(),
+      wanted.map((s) => originOf(s.website)).sort(),
+    );
     assert.equal(job.inserted, wanted.length);
     if (config.includes(brand)) {
       assert.ok(
@@ -430,7 +445,7 @@ test('澳洲品牌展厅按名称与城市定位独立主体，跨门店与其�
       );
       assert.ok(job.searchStats.some((m) => m.directory_id === brand.id && m.duplicates >= 1));
       for (const s of [workshop, retailer]) {
-        const d = details.find((l) => l.website === s.website);
+        const d = details.find((l) => l.website === originOf(s.website));
         assert.ok(JSON.stringify(d).includes(s.quote), '缺少独立官网供货引文');
       }
     }
@@ -466,12 +481,15 @@ test('已有客户跨名录与关键词保留原档案，跨国条目归属独�
   });
   assert.deepEqual(
     local.leads.map((l) => l.website).sort(),
-    [harbour.website, coast.website, north.website].sort(),
+    [originOf(harbour.website), originOf(coast.website), originOf(north.website)].sort(),
   );
   assert.equal(local.job.inserted, 2);
   const global = await run(t, 'worldwide', config, { keywordSites: [], target: 3 });
   assert.equal(global.job.inserted, 3);
-  assert.equal(global.details.find((l) => l.website === north.website).market, 'United Kingdom');
+  assert.equal(
+    global.details.find((l) => l.website === originOf(north.website)).market,
+    'United Kingdom',
+  );
 });
 
 test('产品帖按官网账号与原文核实，原帖在客户档案、重复命中和待核实记录中可追溯', async (t) => {
@@ -530,18 +548,21 @@ test('产品帖按官网账号与原文核实，原帖在客户档案、重复�
       const retry = await post(path, body, 'social-review-retry');
       assert.equal(first.resolution.status, 'duplicate');
       assert.equal(first.resolution.operation_id, retry.resolution.operation_id);
-      const id = details.find((l) => l.website === harbour.website).id;
+      const id = details.find((l) => l.website === originOf(harbour.website)).id;
       const updated = (await (await fetch(api + '/leads/real/' + id + '?local=1')).json()).lead;
       assert.deepEqual(updated.socialPostUrls, [noAuthor, postA, duplicate].sort());
     },
   });
   assert.equal(job.inserted, 2, JSON.stringify(job.rows));
-  assert.deepEqual(leads.map((l) => l.website).sort(), [harbour.website, coast.website].sort());
+  assert.deepEqual(
+    leads.map((l) => l.website).sort(),
+    [originOf(harbour.website), originOf(coast.website)].sort(),
+  );
   for (const [site, posts] of [
     [harbour, [postA, duplicate]],
     [coast, [fb + 'coast/posts/123']],
   ]) {
-    const lead = details.find((l) => l.website === site.website);
+    const lead = details.find((l) => l.website === originOf(site.website));
     assert.deepEqual(lead.socialPostUrls, posts.toSorted());
     assert.deepEqual(
       lead.acquisitionSources.map((s) => s.social_post.url).sort(),
@@ -691,10 +712,14 @@ test('X 短链别名和 Facebook 群组原帖经过官网核实，发布者证�
     },
   });
   assert.equal(job.inserted, 2);
-  assert.deepEqual(details.find(({ website }) => website === harbour.website).socialPostUrls, [x]);
-  assert.deepEqual(details.find(({ website }) => website === coast.website).socialPostUrls, [
-    facebook,
-  ]);
+  assert.deepEqual(
+    details.find(({ website }) => website === originOf(harbour.website)).socialPostUrls,
+    [x],
+  );
+  assert.deepEqual(
+    details.find(({ website }) => website === originOf(coast.website)).socialPostUrls,
+    [facebook],
+  );
   assert.deepEqual(
     [
       ...new Set(job.rows.filter((r) => r.result === 'review').map((r) => r.social_post.url)),
@@ -762,15 +787,16 @@ test('正常获客轮次从三家平台的企业主页找到官网，跨平台�
   assert.equal(job.inserted, 2);
   assert.deepEqual(
     leads.map(({ website }) => website).sort(),
-    [coast.website, harbour.website].sort(),
+    [originOf(coast.website), originOf(harbour.website)].sort(),
   );
-  assert.deepEqual(details.find(({ website }) => website === harbour.website).socialProfileUrls, [
-    facebook,
-    instagram,
-  ]);
-  assert.deepEqual(details.find(({ website }) => website === coast.website).socialProfileUrls, [
-    linkedin,
-  ]);
+  assert.deepEqual(
+    details.find(({ website }) => website === originOf(harbour.website)).socialProfileUrls,
+    [facebook, instagram],
+  );
+  assert.deepEqual(
+    details.find(({ website }) => website === originOf(coast.website)).socialProfileUrls,
+    [linkedin],
+  );
   const observed = details
     .flatMap(({ acquisitionSources }) => acquisitionSources)
     .filter((row) => row.social_profile_url);
@@ -872,7 +898,7 @@ test('立即轮次和定时轮次应用已保存的平台设置，默认社媒�
       });
       assert.deepEqual(
         leads.map(({ website }) => website),
-        [coast.website],
+        [originOf(coast.website)],
       );
       assert.ok(queries.every((query) => !query.startsWith('site:facebook.com')));
       assert.deepEqual(

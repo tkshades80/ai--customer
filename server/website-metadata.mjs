@@ -603,6 +603,55 @@ export function planWebsitePages(
   return [...first, ...extra].slice(0, 5);
 }
 
+// 可见链接文字的产品/分类提示词（英文与中文品类词）。
+const productLinkLabelHint =
+  /(?:^|[\s/_-])(?:products?|collections?|ranges?|shops?|curtains?|blinds?|rideaux?)(?:$|[\s/_-])/i;
+const categoryLinkLabelHint = /产品|分类|系列|商品|品类/;
+// href 仅匹配无歧义的窗饰品类词，避免把 /products/8862 这类数字详情或
+// "Partner spotlight" 第三方链接误当成品类导航页。
+const windowProductPathHint = /(?:^|[\s/_-])(?:curtains?|blinds?|rideaux?)(?:$|[\s/_-])/i;
+
+// Deterministically pick product/category page links from a homepage nav by
+// matching link text or, for label-less links, a window word in the href.
+// Only same-domain, non-asset pages are returned.
+export function planProductPages(sourceUrl, content = '', { limit = 3 } = {}) {
+  const source = websiteScope(sourceUrl);
+  if (!source) return [];
+  const html = withoutHiddenLinks(String(content || ''));
+  const found = [];
+  const seen = new Set();
+  const labelText = (raw) =>
+    String(raw || '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&nbsp;|&#160;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  for (const [, quoted, single, bare, label] of linksIn(html)) {
+    if (found.length >= limit) break;
+    const href = quoted ?? single ?? bare;
+    if (!href || /["'<>\\]|&(?:quot|apos|#(?:34|39|x22|x27));/i.test(href)) continue;
+    const next = websiteScope(href, source.url);
+    if (
+      next?.domain !== source.domain ||
+      seen.has(next.url) ||
+      /\/(?:wp-content|wp-includes|wp-json)\//i.test(next.path) ||
+      /\.(?:pdf|jpe?g|png|gif|webp|svg|ico|zip|css|js|json|xml|woff2?)$/i.test(next.path)
+    )
+      continue;
+    const text = labelText(label);
+    if (
+      !productLinkLabelHint.test(text) &&
+      !categoryLinkLabelHint.test(text) &&
+      !windowProductPathHint.test(next.path)
+    )
+      continue;
+    seen.add(next.url);
+    found.push(next.url);
+  }
+  return found;
+}
+
 export function extractCatalogProducts(content, sourceUrl) {
   const html = String(content || '').replace(
     /<(script|style|svg|noscript)(?=[\s>])[^>]*(?<!\/)>[\s\S]*?<\/\1>/gi,

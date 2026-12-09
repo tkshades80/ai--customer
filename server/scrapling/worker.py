@@ -66,7 +66,49 @@ def has_body_text(document):
     return any(character.isalnum() for text in nodes for character in text)
 
 
+def fetch_outbound_page(request):
+    # The Node direct fetch was refused or returned a human-verification shell.
+    # Retry the same URL through Scrapling's HTTP-level Fetcher, which carries a
+    # browser TLS fingerprint and HTTP retries, over the worker's own outbound
+    # network path (outside the dead-proxy Chromium sandbox).
+    try:
+        # Fetcher 依赖可选的 curl_cffi（TLS 指纹），懒加载避免其缺失时连累
+        # Chromium 渲染路径在模块导入阶段就崩溃。
+        from scrapling import Fetcher
+    except Exception:
+        return {"status": "failed", "failure_reason": "fetcher_unavailable"}
+    try:
+        response = Fetcher.get(
+            request["url"],
+            stealthy_headers=True,
+            follow_redirects=True,
+            timeout=12,
+            retries=1,
+            retry_delay=1,
+        )
+    except Exception:
+        return {"status": "failed", "failure_reason": "fetcher_failed"}
+    html = response.html_content
+    if isinstance(html, bytes):
+        html = html.decode(response.encoding or "utf-8", errors="replace")
+    if response.status != 200 or not html or len(html.encode()) > MAX_DOCUMENT:
+        return {"status": "blocked", "http_status": response.status}
+    return {
+        "status": "ok",
+        "url": response.url,
+        "content": html,
+        "has_body_text": has_body_text(response),
+        "links": response.css("a::attr(href)").getall()[:150],
+        "versions": {
+            "python": sys.version.split()[0],
+            "scrapling": version("scrapling"),
+        },
+    }
+
+
 async def read_page(request):
+    if request.get("fetch_outbound"):
+        return fetch_outbound_page(request)
     async with async_playwright() as playwright:
         try:
             browser = await playwright.chromium.launch(

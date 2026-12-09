@@ -8,6 +8,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { NativeAcquisition } from '../server/native-acquisition.mjs';
 import { withApp } from './helpers/http.mjs';
 import { OutreachMailboxes } from '../server/outreach-mailboxes.mjs';
+
+// 企业官网入库后只保存根域（origin），断言用标准 URL origin 作为独立预期。
+const originOf = (url) => new URL(url).origin;
 import { recheckRun, recheckSample } from '../scripts/recheck-acquisition-run.mjs';
 
 const pine = { name: 'Pine Blinds LLC', url: 'https://pineblinds.example.org/' };
@@ -167,8 +170,8 @@ test('仅获客为同一搜索依次尝试同平台两把密钥，分别保存�
     assert.equal(job.inserted, 2);
     const { leads } = await (await fetch(api + '/leads/real/list?page=1')).json();
     assert.deepEqual(leads.map(({ name, website }) => [name, website]).sort(), [
-      [elm.name, elm.url],
-      [pine.name, pine.url],
+      [elm.name, originOf(elm.url)],
+      [pine.name, originOf(pine.url)],
     ]);
   });
 });
@@ -703,10 +706,10 @@ test('百家仅获客任务跨批次、暂停重启沿用回退，双路额度�
     assert.deepEqual(ids.sort(), leads.map((l) => l.id).sort());
     assert.deepEqual(
       leads.map((l) => [l.name, l.website]).sort(),
-      sites.map((s) => [s.name, s.url]).sort(),
+      sites.map((s) => [s.name, originOf(s.url)]).sort(),
     );
     for (const s of sites) {
-      const record = leads.find((l) => l.website === s.url);
+      const record = leads.find((l) => l.website === originOf(s.url));
       const { lead } = await (await fetch(api + '/leads/real/' + record.id)).json();
       assert.equal(lead.market, 'United States');
       assert.ok(

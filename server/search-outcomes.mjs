@@ -71,6 +71,7 @@ export function searchOutcomes(job) {
         row.result === 'inserted' ||
         row.result === 'duplicate' ||
         row.result === 'failed' ||
+        row.result === 'collection_failed' ||
         (row.result === 'review' && row.review_kind) ||
         (row.result === 'rejected' && typeof row.business_mismatch === 'boolean')
       )

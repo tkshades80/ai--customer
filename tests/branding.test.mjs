@@ -260,6 +260,31 @@ test('官网连接固定到已校验的公网地址，混有非公网答案的 D
     assert.equal(requests, Number(publicOnly));
   }
 });
+test('官网直连携带完整浏览器 UA 与请求头，正文仍保持 identity 编码', async () => {
+  const url = new URL('https://shadeco.com/');
+  const signal = AbortSignal.timeout(200);
+  let headers;
+  await assert.rejects(
+    readPublicHtml(url, signal, {
+      lookupImpl: async () => [{ address: '192.0.78.24', family: 4 }],
+      proxyImpl: async () => undefined,
+      requestImpl: (target, options) => {
+        headers = options.headers;
+        throw new Error('validated transport');
+      },
+    }),
+    /validated transport/,
+  );
+  assert.match(headers['User-Agent'], /Mozilla\/5\.0/);
+  assert.match(headers['User-Agent'], /Chrome\/\d+/);
+  assert.match(headers['User-Agent'], /Safari\/\d+/);
+  assert.equal(headers.Accept, 'text/html');
+  assert.equal(headers['Accept-Encoding'], 'identity');
+  assert.equal(headers['Accept-Language'], 'en-US,en;q=0.9');
+  assert.equal(headers['Sec-Fetch-Dest'], 'document');
+  assert.equal(headers['Sec-Fetch-Mode'], 'navigate');
+  assert.equal(headers['Sec-Fetch-Site'], 'none');
+});
 test('真实官网读取仅跟随同域HTTPS跳转，提供官网图标和公开缓存降级', async () => {
   const calls = [];
   const result = await discoverBranding(

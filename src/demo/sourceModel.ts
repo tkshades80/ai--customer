@@ -61,6 +61,12 @@ export type Company = {
   country: string;
   website: string;
   entries: Entry[];
+  // 原型演示用：档案身份（无官网）客户与评级展示
+  profileUrl?: string;
+  identitySource?: 'website' | 'profile';
+  grade?: string;
+  ratingSummary?: string;
+  status?: string;
 };
 export type Hit = {
   id: string;
@@ -93,13 +99,55 @@ export function initialStore(): Store {
         name: baseline.name,
         country: baseline.country,
         website: baseline.website,
+        grade: 'A',
+        ratingSummary: '窗帘工程批发 · 官网核实',
+        status: '已首发',
         entries: [baseline],
+      },
+      {
+        id: 'demo-sunset',
+        name: 'Sunset Interiors',
+        country: 'New Zealand',
+        website: '',
+        profileUrl: 'https://facebook.com/sunsetinteriorsnz',
+        identitySource: 'profile',
+        grade: 'B',
+        ratingSummary: '主营窗帘/百叶定制与安装，无独立官网',
+        status: '待确认',
+        entries: [
+          {
+            ...web,
+            name: 'Sunset Interiors',
+            country: 'New Zealand',
+            product: '塑料百叶帘 · 定制窗帘',
+            role: '窗帘零售/安装',
+            website: '',
+            source: 'customs',
+            origin: '样例提单',
+            record: 'NZAKL-8819765',
+            date: '2026-10-14',
+            exporter: 'Ningbo Blind Co.',
+          },
+          {
+            ...web,
+            name: 'Sunset Interiors',
+            country: 'New Zealand',
+            product: '遮光窗帘 · 布艺帘',
+            role: '窗帘零售/安装',
+            website: '',
+            source: 'customs',
+            origin: '样例提单',
+            record: 'NZAKL-8812032',
+            date: '2026-05-02',
+            exporter: 'Hangzhou Fabric Co.',
+          },
+        ],
       },
     ],
     runs: [],
   };
 }
-const storageKey = 'shadeflow:local-source-preview:v1';
+const storageKey = 'shadeflow:local-source-preview:v2';
 export function readStore(): Store {
   const json = localStorage.getItem(storageKey);
   return json ? JSON.parse(json) : initialStore();

@@ -3,6 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fieldText, mapFeishuRecord } from './feishu.mjs';
 import {
   fieldValue,
+  customerIdentitySource,
+  customerProfileUrl,
   customerWebsite,
   encodeCustomerFields,
   resolveCustomerField,
@@ -13,6 +15,7 @@ import {
   acquisitionUrl,
   applyOperatorStatements,
   operatorEvidenceResolution,
+  profileIdentityKey,
   subjectName,
   supportsOperatorFact,
 } from './acquisition-subject.mjs';
@@ -43,7 +46,7 @@ function differentOperators(candidate, lead) {
   const previous = (candidate.comparisons || []).find(
     (comparison) =>
       comparison.record_id === lead.record_id &&
-      acquisitionUrl(comparison.source_url) === acquisitionUrl(lead.website) &&
+      domainKey(comparison.source_url) === domainKey(lead.website) &&
       [comparison.name, comparison.legal_name].some(
         (name) => subjectName(name) === subjectName(lead.name),
       ),
@@ -232,6 +235,7 @@ export class CustomerArchive {
       .prepare(
         `SELECT c.record_id, json_extract(c.summary,'$.name') AS name,
         json_extract(c.summary,'$.website') AS website,
+        json_extract(a.data,'$.acquisition.source_url') AS source_url,
         coalesce(json_extract(a.data,'$.acquisition.legal_name'),json_extract(a.data,'$.acquisition.registration.evidence.value')) AS legal_name,
         json_extract(a.data,'$.acquisition.aliases') AS aliases,
         json_extract(a.data,'$.acquisition.registration.key') AS registration_key,
@@ -245,6 +249,7 @@ export class CustomerArchive {
       .all(this.library.scope, domainKey(url), JSON.stringify(lookupNames));
     const differentLegal = (lead) =>
       Boolean(legal_name && lead.legal_name && legalKey(legal_name) !== legalKey(lead.legal_name));
+    // 经营主体凭第一级路径区分地区经营主体（/us 与 /uk 同域不同主体），须按整条网址逐字比对。
     const provenParent = (lead) =>
       regional_operator?.record_id === lead.record_id &&
       acquisitionUrl(regional_operator.website) === acquisitionUrl(lead.website) &&
@@ -259,7 +264,7 @@ export class CustomerArchive {
       (lead) =>
         !provenParent(lead) &&
         (!registration || !lead.registration_key) &&
-        (!differentLegal(lead) || acquisitionUrl(lead.website) === url),
+        (!differentLegal(lead) || domainKey(lead.website) === domainKey(url)),
     );
     const same = compatible.filter(
       (lead) =>
@@ -268,11 +273,11 @@ export class CustomerArchive {
         !(
           (/^\/(?:emea\/)?(?:uk|gb)(?:[/-]|$)/i.test(new URL(url).pathname) &&
             /^\/(?:americas\/)?us(?:[/-]|$)/i.test(
-              new URL(acquisitionUrl(lead.website)).pathname,
+              new URL(acquisitionUrl(lead.source_url || lead.website)).pathname,
             )) ||
           (/^\/(?:americas\/)?us(?:[/-]|$)/i.test(new URL(url).pathname) &&
             /^\/(?:emea\/)?(?:uk|gb)(?:[/-]|$)/i.test(
-              new URL(acquisitionUrl(lead.website)).pathname,
+              new URL(acquisitionUrl(lead.source_url || lead.website)).pathname,
             ))
         ) &&
         [lead.name, ...JSON.parse(lead.aliases || '[]')].some((value) =>
@@ -501,9 +506,12 @@ export class CustomerArchive {
       fields: { ...old?.fields, ...fields },
     };
     const domain = domainKey(customerWebsite(record));
+    const profileIdentity = customerIdentitySource(record.fields) === 'profile';
     if (action === 'insert' && !fieldText(record.fields.公司名称 || record.fields.客户名称).trim())
       throw fail(400, '客户档案缺少公司名称');
-    if (action === 'insert' && !domain) throw fail(400, '客户档案缺少有效官网');
+    if (action === 'insert' && !profileIdentity && !domain) throw fail(400, '客户档案缺少有效官网');
+    if (action === 'insert' && profileIdentity && !customerProfileUrl(record.fields))
+      throw fail(400, '客户档案缺少档案主页链接');
     if (action === 'insert' && acquisition) {
       if (acquisition.operation_id && prior?.acquisition?.operation_id === acquisition.operation_id)
         return old;
@@ -514,11 +522,20 @@ export class CustomerArchive {
     if (
       action === 'insert' &&
       !acquisition &&
-      this.library
-        .snapshot()
-        .leads.some((lead) => lead.id !== id && domainKey(lead.website) === domain)
+      this.library.snapshot().leads.some((lead) => {
+        if (lead.id === id) return false;
+        return profileIdentity
+          ? profileIdentityKey(lead.name, lead.market) ===
+              profileIdentityKey(companyName(record), fieldText(fieldValue(record.fields, '国家')))
+          : domainKey(lead.website) === domain;
+      })
     )
-      throw fail(409, '相同官网的客户已存在，请核对原档案');
+      throw fail(
+        409,
+        profileIdentity
+          ? '相同名称与国家的档案身份客户已存在'
+          : '相同官网的客户已存在，请核对原档案',
+      );
     const entry = {
       ...prior,
       record,

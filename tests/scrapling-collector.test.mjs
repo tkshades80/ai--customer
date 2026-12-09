@@ -177,7 +177,7 @@ test(
     assert.deepEqual(ids().map(liveProcess), [false, false]);
     const next = await collectScraplingPage('https://control.example.org/', {
       async readResourceImpl() {
-        return { status: 403 };
+        return { redirect: 'https://off-site.example.org/' };
       },
     });
     assert.equal(next.status, 'blocked');
@@ -205,7 +205,7 @@ test(
     const following = collectScraplingPage('https://following.example.org/', {
       async readResourceImpl() {
         aliveAtRead = ids().map(liveProcess);
-        return { status: 403 };
+        return { redirect: 'https://off-site.example.org/' };
       },
     });
     abort.abort();
@@ -284,7 +284,7 @@ test(
     );
     const next = await collectScraplingPage('https://control.example.org/', {
       async readResourceImpl() {
-        return { status: 403 };
+        return { redirect: 'https://off-site.example.org/' };
       },
     });
     assert.equal(next.status, 'blocked');
@@ -308,23 +308,51 @@ test('public HTML capture immediately blocks loopback, credentials and insecure 
   }
 });
 
-test('the fallback keeps a cross-site redirect and an access challenge out of Chromium', async () => {
+test('the fallback keeps a cross-site redirect out of Chromium and the Fetcher', async () => {
   const start = 'https://canyon.example.org/';
+  const reads = [];
+  const result = await collectScraplingPage(start, {
+    python: process.execPath,
+    async readResourceImpl(url) {
+      reads.push(url.href);
+      return { redirect: 'https://third-party.example.org/' };
+    },
+  });
+  assert.deepEqual(reads, [start]);
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.final_url, null);
+});
+
+test('a direct 403 or human-verification shell retries through the outbound Fetcher', async () => {
+  const start = 'https://canyon.example.org/';
+  const recovered = '<p>Canyon Shade LLC manufactures roller shades.</p>';
   for (const reply of [
-    { redirect: 'https://third-party.example.org/' },
+    { status: 403 },
     { status: 200, type: 'text/html', body: Buffer.from('<title>Just a moment...</title>') },
+    { status: 200, type: 'text/html', body: Buffer.from('') },
   ]) {
-    const reads = [];
+    const inputs = [];
     const result = await collectScraplingPage(start, {
       python: process.execPath,
-      async readResourceImpl(url) {
-        reads.push(url.href);
+      async readResourceImpl() {
         return reply;
       },
+      async runWorkerImpl(python, workerScript, input) {
+        inputs.push(input);
+        return {
+          status: 'ok',
+          url: start,
+          content: recovered,
+          has_body_text: true,
+          links: ['/contact'],
+          versions: { python: '3', scrapling: '0.5.1' },
+        };
+      },
     });
-    assert.deepEqual(reads, [start]);
-    assert.equal(result.status, 'blocked');
-    assert.equal(result.final_url, null);
+    assert.equal(result.status, 'ok');
+    assert.equal(result.content, recovered);
+    assert.equal(result.final_url, start);
+    assert.deepEqual(inputs, [{ url: start, fetch_outbound: true }]);
   }
 });
 
@@ -343,11 +371,7 @@ test('browser captures wait in FIFO across callers while low memory and capacity
       async readResourceImpl(url) {
         reads.push(url.hostname);
         if (name === 'first') await firstPage;
-        return {
-          status: 200,
-          type: 'text/html',
-          body: Buffer.from('<title>Access denied</title>'),
-        };
+        return { redirect: 'https://off-site.example.org/' };
       },
       ...options,
     });

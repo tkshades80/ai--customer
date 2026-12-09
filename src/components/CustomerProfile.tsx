@@ -53,6 +53,8 @@ interface ProfileLead {
   manualPurchaseNeed?: string;
   websiteProductEvidence?: Prospect['websiteProductEvidence'];
   tradeRecords?: Prospect['tradeRecords'];
+  identitySource?: 'website' | 'profile';
+  profileUrl?: string;
 }
 const lines = (value = '') => [
   ...new Set(
@@ -146,6 +148,9 @@ export function CustomerProfile({
     .join('\n');
   const website = evidenceUrl(lead.website);
   const publicWebsite = website && new URL(website);
+  // 档案身份（无独立官网）：后端写入 identitySource/profileUrl 后生效，不影响既有数据。
+  const profileIdentity = lead.identitySource === 'profile' || (!lead.website && !!lead.profileUrl);
+  const profileLink = lead.profileUrl || '';
   const factCountry = lead.facts?.find(({ field }) => field === 'actual_country')?.value;
   const market = lead.market?.trim()
     ? marketLabel(lead.market)
@@ -293,6 +298,15 @@ export function CustomerProfile({
           </ul>
         </section>
       )}
+      {profileIdentity && (
+        <section className="profile-business-card profile-pending" aria-label="档案身份">
+          <h3>档案身份 · 无独立官网</h3>
+          <p>
+            该客户没有独立官网，以社媒主页或名录页作为身份载体。评级限制为
+            B/C，默认不自动首发；人工确认身份后方可安排发信。
+          </p>
+        </section>
+      )}
       <div className="profile-overview">
         <div className="profile-overview-heading">
           <h3>企业概况</h3>
@@ -314,7 +328,7 @@ export function CustomerProfile({
               <dd>{audience}</dd>
             </div>
           )}
-          {(publicWebsite || lead.domain) && (
+          {(publicWebsite || lead.domain || profileLink) && (
             <div>
               <dt>企业官网</dt>
               <dd>
@@ -328,9 +342,20 @@ export function CustomerProfile({
                     {publicWebsite.hostname + publicWebsite.pathname.replace(/\/$/, '')}
                     <ArrowUpRight size={12} aria-hidden="true" />
                   </a>
+                ) : profileIdentity && profileLink ? (
+                  <a
+                    className="prospect-website-link"
+                    href={profileLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {profileLink.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+                    <ArrowUpRight size={12} aria-hidden="true" />
+                  </a>
                 ) : (
                   lead.domain
                 )}
+                {profileIdentity && <span className="muted">（无独立官网 · 档案身份）</span>}
               </dd>
             </div>
           )}

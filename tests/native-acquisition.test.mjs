@@ -13,7 +13,12 @@ import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
-import { NativeAcquisition, selectWebsiteCandidates } from '../server/native-acquisition.mjs';
+import {
+  NativeAcquisition,
+  profileIdentityMatch,
+  selectWebsiteCandidates,
+} from '../server/native-acquisition.mjs';
+import { profileFirstLevelPath, websiteOrigin } from '../server/branding.mjs';
 import { AcquisitionStore } from '../server/acquisition-store.mjs';
 import { FeishuClient } from '../server/feishu-direct.mjs';
 import { BatchJobs } from '../server/batch-jobs.mjs';
@@ -22,6 +27,9 @@ import { websiteAdmissionVersion } from '../server/customer-eligibility.mjs';
 import { mapFeishuRecord } from '../server/feishu.mjs';
 import { collectScraplingPage } from '../server/scrapling-collector.mjs';
 import { withApp } from './helpers/http.mjs';
+
+// 企业官网入库后只保存根域（origin）；断言用标准 URL origin 作为独立预期，深链只留在来源字段。
+const siteOrigin = (url) => new URL(url).origin;
 
 const site = 'https://acme.example.org/';
 const env = {
@@ -946,7 +954,7 @@ test('主库写入前中断后按原操作保存准备好的资料，不重复�
       (await (await fetch(api + '/leads/real/list')).json()).leads
         .map(({ website }) => website)
         .sort(),
-      [fixture.atlas, fixture.beacon],
+      [siteOrigin(fixture.atlas), siteOrigin(fixture.beacon)],
     );
   } finally {
     await restarted.shutdown();
@@ -1126,7 +1134,7 @@ for (const interruptedStage of ['extract', 'persist'])
           (await (await fetch(api + '/leads/real/list')).json()).leads
             .map(({ website }) => website)
             .sort(),
-          [fixture.atlas, fixture.beacon],
+          [siteOrigin(fixture.atlas), siteOrigin(fixture.beacon)],
         );
       });
     },
@@ -1238,7 +1246,7 @@ test('付费模型应答丢失后继续只核对原请求，取回结果后收�
     assert.ok(lookups.every(([id, kind]) => id === request.id && kind === 'model_extraction'));
     assert.deepEqual(
       (await (await fetch(api + '/leads/real/list')).json()).leads.map(({ website }) => website),
-      [fixture.beacon],
+      [siteOrigin(fixture.beacon)],
     );
   });
 });
@@ -1290,7 +1298,7 @@ test('独立查询在搜索应答丢失后仍能核实并收录两个经营主�
     assert.equal(job.status, 'partial');
     assert.deepEqual(
       (await (await fetch(api + '/leads/real/list')).json()).leads.map((l) => l.website).sort(),
-      [fixture.atlas, fixture.beacon],
+      [siteOrigin(fixture.atlas), siteOrigin(fixture.beacon)],
     );
     assert.equal(job.rows.filter((row) => row.result === 'review').length, 1);
     assert.equal(requests.length, 3);
@@ -1571,7 +1579,7 @@ test('连续超时按站退避且整轮补抓预算耗尽后仍收录两个直�
       (await (await fetch(base + '/api/v1/leads/real/list')).json()).leads
         .map((l) => l.website)
         .sort(),
-      [fixture.atlas, fixture.beacon],
+      [siteOrigin(fixture.atlas), siteOrigin(fixture.beacon)],
     );
   });
 });
@@ -1631,7 +1639,7 @@ test('单个企业研究应答丢失后继续处理两个独立候选', async ()
     assert.equal(job.researched, 3);
     assert.deepEqual(
       (await (await fetch(api + '/leads/real/list')).json()).leads.map((l) => l.website).sort(),
-      [fixture.atlas, fixture.beacon],
+      [siteOrigin(fixture.atlas), siteOrigin(fixture.beacon)],
     );
   });
 });
@@ -1797,7 +1805,7 @@ for (const [browserStatus, browserReason] of [
       assert.deepEqual(
         job.rows.map(({ source_url, result }) => [source_url, result]),
         [
-          [shell, 'review'],
+          [shell, 'collection_failed'],
           [fixture.atlas, 'inserted'],
           [fixture.beacon, 'inserted'],
         ],
@@ -1817,6 +1825,9 @@ for (const [browserStatus, browserReason] of [
             ],
       );
       assert.equal(job.rows[0].review_kind, 'collection_failed');
+      assert.equal(job.rows[0].retry_count, 1);
+      assert.equal(job.collection_failed, 1);
+      assert.equal(job.review, 0);
       assert.equal(job.rows[0].paid_requests?.length ?? 0, rateLimited ? 0 : 1);
       if (rateLimited) {
         assert.equal(job.rows[0].collection_attempts[0].http_status, 429);
@@ -1833,7 +1844,7 @@ for (const [browserStatus, browserReason] of [
         (await (await fetch(api + '/leads/real/list')).json()).leads
           .map(({ website }) => website)
           .sort(),
-        [fixture.atlas, fixture.beacon],
+        [siteOrigin(fixture.atlas), siteOrigin(fixture.beacon)],
       );
     });
   });
@@ -1915,7 +1926,7 @@ test('服务正常停止时收回活跃浏览器，重启补抓未保存的网�
     );
     assert.deepEqual(
       (await (await fetch(api + '/leads/real/list')).json()).leads.map(({ website }) => website),
-      [fixture.atlas],
+      [siteOrigin(fixture.atlas)],
     );
   });
 });
@@ -2638,8 +2649,8 @@ test('经营目录及采购档案待核实，独立官网和带数字与评价�
     assert.deepEqual(
       leads.map(({ name, website }) => [name, website]).sort(),
       [
-        [productName, product],
-        [officialName, official],
+        [productName, siteOrigin(product)],
+        [officialName, siteOrigin(official)],
       ],
       JSON.stringify(
         job.rows.map(({ source_url, result, reason }) => [source_url, result, reason]),
@@ -2886,10 +2897,16 @@ test('全球目标跨过六小时和两百家批次，末位只确认一次且�
     const expected = sites.slice(0, 204).filter(({ individual }) => !individual);
     assert.deepEqual(
       leads.map(({ website }) => website).sort(),
-      expected.map(({ url }) => url).sort(),
+      expected.map(({ url }) => siteOrigin(url)).sort(),
     );
-    assert.equal(leads.find(({ website }) => website === sites[0].url).market, 'Canada');
-    assert.equal(leads.find(({ website }) => website === sites[19].url).market, 'United States');
+    assert.equal(
+      leads.find(({ website }) => website === siteOrigin(sites[0].url)).market,
+      'Canada',
+    );
+    assert.equal(
+      leads.find(({ website }) => website === siteOrigin(sites[19].url)).market,
+      'United States',
+    );
   });
 });
 
@@ -3161,7 +3178,7 @@ test('全球到期任务按官网证据入库，指定市场保留地域准入�
                 'unlocated Window Supply',
               ].includes(name),
           )
-          .map(([url, { name }]) => [name, url])
+          .map(([url, { name }]) => [name, siteOrigin(url)])
           .sort(),
       );
     });
@@ -4725,6 +4742,39 @@ test('native acquisition reuses a rendered snapshot and preserves the original a
     svc.close();
   }
 });
+
+test('官网直读 403 后经 Scrapling Fetcher 兜底正文重新进入研究', async () => {
+  const { make } = fixture();
+  const recovered = '<p>' + sourceText + '</p>';
+  const svc = make({
+    readPage: async () => ({ html: '', http_status: 403 }),
+    readScraplingPage: async (url) => ({
+      requested_url: url,
+      final_url: site,
+      acquired_at: '2026-12-08T02:03:04.000Z',
+      method: 'scrapling',
+      status: 'ok',
+      content: recovered,
+      raw_content: '',
+    }),
+  });
+  try {
+    const result = await svc.collect(site, {
+      unified: true,
+      now: Date.parse('2026-12-08T02:04:00Z'),
+    });
+    assert.match(result.page_text, /Acme Screens imports zip screens/);
+    assert.deepEqual(
+      result.collection_attempts.map((a) => [a.method, a.status, a.reason]),
+      [
+        ['node', 'blocked', 'initial_read'],
+        ['scrapling', 'ok', 'missing_page_body'],
+      ],
+    );
+  } finally {
+    svc.close();
+  }
+});
 test('获客任务按官网证据收录两家，空壳与参展商待核实，主办方排除', async () => {
   // Minimal frozen official excerpts plus a generated exhibitor profile and empty page.
   const hillarys = 'https://www.hillarys.co.uk/terms-conditions/';
@@ -4887,8 +4937,8 @@ test('获客任务按官网证据收录两家，空壳与参展商待核实，�
     assert.ok(job.rows[2].collection_attempts.every((a) => a.status !== 'ok'));
     const list = await (await fetch(base + '/leads/real/list')).json();
     assert.deepEqual(list.leads.map(({ name, website }) => [name, website]).sort(), [
-      ['Hunter Douglas UK Retail Limited', hillarys],
-      ['Vision Decor', vision],
+      ['Hunter Douglas UK Retail Limited', siteOrigin(hillarys)],
+      ['Vision Decor', siteOrigin(vision)],
     ]);
     const raw = svc.store.snapshotById(
       job.rows[0].collection_attempts.find(
@@ -5394,9 +5444,9 @@ test('正常任务按营业登记主体区分同域企业，补证、并发核�
     assert.ok(job.rows[0].capture.confirmed_at);
     const { leads } = await (await fetch(base + '/leads/real/list')).json();
     assert.deepEqual(leads.map(({ name, website }) => [name, website]).sort(), [
-      ['Canopy Shade Limited', canopy],
-      ['North Shade Limited', north],
-      ['South Shade Limited', south],
+      ['Canopy Shade Limited', siteOrigin(canopy)],
+      ['North Shade Limited', siteOrigin(north)],
+      ['South Shade Limited', siteOrigin(south)],
     ]);
     const { lead } = await (await fetch(base + '/leads/real/' + job.rows[0].record_id)).json();
     assert.deepEqual(
@@ -5974,9 +6024,10 @@ test('供应商档案发现后保留待核实，只有独立官网写入主库',
         ],
       );
       const archive = await (await fetch(base + '/api/v1/leads/real/list')).json();
+      // 企业官网已规范为根域（origin），深链仅保留在来源字段。
       assert.deepEqual(
         archive.leads.map(({ website, name }) => [website, name]),
-        [[official, 'Wattle Shade Pty Ltd']],
+        [['https://wattle-shade.example.org', 'Wattle Shade Pty Ltd']],
       );
       assert.deepEqual(requests, [official, official]);
     },
@@ -6146,5 +6197,240 @@ test('AnySearch auto admission uses first-party B2B evidence and preserves unver
     } finally {
       svc.close();
     }
+  }
+});
+
+test('链接规范化：官网存根域，社媒/名录主页只存首级地址', () => {
+  assert.equal(
+    websiteOrigin('https://acme.example.org/us/products?utm_source=x#top'),
+    'https://acme.example.org',
+  );
+  assert.equal(
+    profileFirstLevelPath('https://facebook.com/sunsetinteriorsnz/posts/123?utm_source=share#frag'),
+    'https://facebook.com/sunsetinteriorsnz',
+  );
+  assert.equal(
+    profileFirstLevelPath('https://directory.example.org/company/acme-123?tracking=1'),
+    'https://directory.example.org/company',
+  );
+});
+
+test('档案身份判定逐字命中公司名+属地+品类，评级 B/C', () => {
+  const strong = profileIdentityMatch({
+    text: 'Sunset Interiors supplies roller blinds and curtains across New Zealand.',
+    name: 'Sunset Interiors',
+    country: 'New Zealand',
+  });
+  assert.equal(strong.grade, 'B');
+  const weak = profileIdentityMatch({
+    text: 'Sunset Interiors supplies blinds across New Zealand.',
+    name: 'Sunset Interiors',
+    country: 'New Zealand',
+  });
+  assert.equal(weak.grade, 'C');
+  assert.equal(
+    profileIdentityMatch({
+      text: 'Acme Co sells blinds in New Zealand.',
+      name: 'Sunset Interiors',
+      country: 'New Zealand',
+    }),
+    null,
+  );
+  assert.equal(
+    profileIdentityMatch({
+      text: 'Sunset Interiors supplies roller blinds across the United Kingdom.',
+      name: 'Sunset Interiors',
+      country: 'New Zealand',
+    }),
+    null,
+  );
+});
+
+test('档案身份属地判定接受 USA/US 等常见缩写逐字命中', () => {
+  const strong = profileIdentityMatch({
+    text: 'Sunset Interiors supplies roller blinds and curtains across the USA.',
+    name: 'Sunset Interiors',
+    country: 'United States',
+  });
+  assert.equal(strong.grade, 'B');
+  const short = profileIdentityMatch({
+    text: 'Sunset Interiors supplies blinds across the US.',
+    name: 'Sunset Interiors',
+    country: 'United States',
+  });
+  assert.equal(short.grade, 'C');
+  assert.equal(
+    profileIdentityMatch({
+      text: 'Sunset Interiors supplies roller blinds in France.',
+      name: 'Sunset Interiors',
+      country: 'United States',
+    }),
+    null,
+  );
+});
+
+test('档案身份客户读回为无官网档案，主页链接规范化、深链保留在来源', () => {
+  const lead = mapFeishuRecord({
+    record_id: 'rec-profile',
+    fields: {
+      公司名称: 'Sunset Interiors',
+      国家: 'New Zealand',
+      来源链接: 'https://facebook.com/sunsetinteriorsnz/posts/123?utm_source=share',
+      画像JSON: JSON.stringify({
+        identity_source: 'profile',
+        profile_url: 'https://facebook.com/sunsetinteriorsnz',
+      }),
+    },
+  });
+  assert.equal(lead.website, '');
+  assert.equal(lead.identitySource, 'profile');
+  assert.equal(lead.profileUrl, 'https://facebook.com/sunsetinteriorsnz');
+  assert.equal(lead.source, 'https://facebook.com/sunsetinteriorsnz/posts/123?utm_source=share');
+  assert.equal(lead.domain, '');
+});
+
+const profileIdentityFeishu = () => {
+  const writes = [];
+  const records = new Map();
+  const definitions = [
+    { field_name: '公司名称', type: 1 },
+    { field_name: '国家', type: 1 },
+    { field_name: '来源链接', type: 1 },
+    { field_name: '画像JSON', type: 1 },
+    { field_name: '用户评级', type: 3 },
+    { field_name: '评级依据', type: 1 },
+    { field_name: '开发状态', type: 1 },
+    { field_name: '首次发现时间', type: 5 },
+    { field_name: '最近研究时间', type: 5 },
+  ];
+  return {
+    writes,
+    feishu: {
+      localFirst: true,
+      records: async () => [...records.values()],
+      fields: async () => definitions,
+      write: async (action, fields, recordId) => {
+        const id = recordId || 'rec-' + writes.length;
+        const record = { record_id: id, fields };
+        records.set(id, record);
+        writes.push({ action, fields });
+        return record;
+      },
+      record: async (id) => records.get(id),
+      persist: () => {},
+    },
+  };
+};
+
+test('无官网候选按档案身份入库，评级 B，不自动首发，深链仅存来源', async () => {
+  const profileUrl = 'https://facebook.com/sunsetinteriorsnz/posts/123?utm_source=share';
+  const { writes, feishu } = profileIdentityFeishu();
+  const service = new NativeAcquisition({
+    env,
+    feishu,
+    readPage: async () => ({
+      html: '<h1>Sunset Interiors</h1><p>Sunset Interiors supplies roller blinds and curtains across the United States.</p>',
+    }),
+    providers: {
+      web: { extract: async () => assert.fail('no fallback extract') },
+      model: { research: async () => assert.fail('no model research') },
+    },
+  });
+  try {
+    const result = await service.research(input, {
+      source_url: profileUrl,
+      third_party_profile_url: profileUrl,
+      source_title: 'Sunset Interiors',
+      operation_id: 'profile-identity-basic',
+    });
+    assert.equal(result.outcome, 'completed');
+    assert.equal(result.identity_source, 'profile');
+    assert.equal(result.assessment.grade, 'B');
+    const written = writes[0].fields;
+    assert.equal(
+      written['画像JSON'],
+      JSON.stringify({
+        identity_source: 'profile',
+        profile_url: 'https://facebook.com/sunsetinteriorsnz',
+      }),
+    );
+    assert.equal(written['企业官网'], undefined);
+    assert.equal(written['来源链接'], profileUrl);
+    assert.equal(written['用户评级'], 'B');
+  } finally {
+    service.close();
+  }
+});
+
+test('档案身份证据较弱时评级 C', async () => {
+  const profileUrl = 'https://facebook.com/sunsetinteriorsnz';
+  const { writes, feishu } = profileIdentityFeishu();
+  const service = new NativeAcquisition({
+    env,
+    feishu,
+    readPage: async () => ({
+      html: '<h1>Sunset Interiors</h1><p>Sunset Interiors supplies blinds across the United States.</p>',
+    }),
+    providers: {
+      web: { extract: async () => assert.fail('no fallback extract') },
+      model: { research: async () => assert.fail('no model research') },
+    },
+  });
+  try {
+    const result = await service.research(input, {
+      source_url: profileUrl,
+      third_party_profile_url: profileUrl,
+      source_title: 'Sunset Interiors',
+      operation_id: 'profile-identity-weak',
+    });
+    assert.equal(result.outcome, 'completed');
+    assert.equal(result.identity_source, 'profile');
+    assert.equal(result.assessment.grade, 'C');
+    assert.equal(writes[0].fields['用户评级'], 'C');
+  } finally {
+    service.close();
+  }
+});
+
+test('待核实重放复用单企业研究：已存第三方主页 source_url 走档案身份，不触发搜索', async () => {
+  const profileUrl = 'https://facebook.com/sunsetinteriorsnz/posts/123';
+  const { writes, feishu } = profileIdentityFeishu();
+  const service = new NativeAcquisition({
+    env,
+    feishu,
+    readPage: async () => ({
+      html: '<h1>Sunset Interiors</h1><p>Sunset Interiors supplies roller blinds and curtains across the United States.</p>',
+    }),
+    providers: {
+      web: {
+        search: async () => assert.fail('重放不应重新搜索'),
+        extract: async () => assert.fail('重放档案身份不应补抓'),
+      },
+      model: { research: async () => assert.fail('重放档案身份不应触发模型研究') },
+    },
+  });
+  try {
+    const result = await service.research(
+      input,
+      {
+        source_url: profileUrl,
+        discovery_profile_url: profileUrl,
+        source_title: 'Sunset Interiors',
+        operation_id: 'replay-profile-identity',
+      },
+      { bypassExclusion: true, admissionVersion: websiteAdmissionVersion },
+    );
+    assert.equal(result.outcome, 'completed');
+    assert.equal(result.identity_source, 'profile');
+    assert.equal(writes[0].fields['用户评级'], 'B');
+    assert.equal(
+      writes[0].fields['画像JSON'],
+      JSON.stringify({
+        identity_source: 'profile',
+        profile_url: 'https://facebook.com/sunsetinteriorsnz',
+      }),
+    );
+  } finally {
+    service.close();
   }
 });

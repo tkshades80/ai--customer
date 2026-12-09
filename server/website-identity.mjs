@@ -99,7 +99,20 @@ export const thirdPartyPlatformDomains = [
   'go4worldbusiness.com',
   'etsy.com',
   'tracxn.com',
+  // B2B data providers, yellow pages, and company-profile sites dropped before discovery/research.
+  'bbb.org',
+  'companycheck.co.uk',
+  'dnb.com',
+  'manta.com',
+  'rocketreach.co',
+  'thomasnet.com',
+  'volza.com',
+  'zoominfo.com',
 ];
+
+// A brand label that identifies a B2B data provider or company-profile site regardless of TLD.
+const thirdPartyPlatformBrand =
+  /^(?:bbb|companycheck|dnb|manta|rocketreach|thomasnet|volza|zoominfo)$/;
 
 // A supplier's product card on a marketplace belongs to the marketplace operator.
 export function thirdPartyCompanySource({ url = '', title = '', text = '' } = {}) {
@@ -116,7 +129,13 @@ export function thirdPartyCompanySource({ url = '', title = '', text = '' } = {}
   )
     return true;
   if (
-    thirdPartyPlatformDomains.some((platform) => host === platform || host.endsWith('.' + platform))
+    thirdPartyPlatformDomains.some(
+      (platform) => host === platform || host.endsWith('.' + platform),
+    ) ||
+    host
+      .split('.')
+      .slice(0, -1)
+      .some((label) => thirdPartyPlatformBrand.test(label))
   )
     return true;
   if (thirdPartyTradeProfile({ title, text }) || thirdPartySupplierProfile({ url, title, text }))
