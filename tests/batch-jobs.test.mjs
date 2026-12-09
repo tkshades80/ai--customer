@@ -2124,3 +2124,45 @@ test('重放支持按市场与配额分批执行', async () => {
     manager.close();
   }
 });
+
+test('重放剥离旧任务的废弃筛选字段，不再被新版研究入口拒绝', async () => {
+  const seen = [];
+  const { manager, leads } = replayHarness({
+    research: async (researchInput, item) => {
+      seen.push(researchInput);
+      const id = 'rec' + item.domain;
+      leads.push({ id, name: item.domain, website: item.source_url });
+      return {
+        新增: 1,
+        明细: [{ source_url: item.source_url, result: 'inserted', record_id: id }],
+      };
+    },
+  });
+  try {
+    const job = replaySeed(manager, 'replay-legacy-input', [
+      {
+        result: 'review',
+        review_kind: 'missing_evidence',
+        source_url: 'https://legacy.example/',
+        domain: 'legacy.example',
+      },
+    ]);
+    job.input = {
+      ...job.input,
+      audience: 'B',
+      preferred_requirements: ['prefer-a'],
+      required_requirements: ['require-b'],
+    };
+    manager.save(job);
+    const summary = await manager.replayReviews({ jobId: job.id });
+    assert.equal(summary.recovered, 1);
+    const researchInput = seen[0];
+    assert.ok(researchInput);
+    for (const key of ['audience', 'preferred_requirements', 'required_requirements'])
+      assert.ok(!Object.hasOwn(researchInput, key), '重放输入不应携带旧字段 ' + key);
+    const row = manager.get(job.id).rows.find((r) => r.source_url === 'https://legacy.example/');
+    assert.equal(row.replay_result, 'recovered');
+  } finally {
+    manager.close();
+  }
+});

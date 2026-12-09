@@ -2693,8 +2693,19 @@ export class BatchJobs {
     return this.replaySummary({ jobId, country });
   }
   async #replayReviewRow(job, row, index, lane, retryCount) {
+    // 旧任务的 input 可能仍带已废弃的筛选字段（服务客群/补充要求/必需条件）
+    // 和手动搜索词；新版研究入口会直接拒绝。重放只按已存链接重新研究，
+    // 这些旧筛选不再适用，进入研究前先行剥离，避免整行秒败。
+    const stored = { ...(job.input || {}) };
+    delete stored.audience;
+    delete stored.preferred_requirements;
+    delete stored.required_requirements;
+    if (stored.query_mode !== 'auto') {
+      delete stored.query_mode;
+      delete stored.search_query;
+    }
     const input = countryTarget(
-      job.input,
+      stored,
       row.target_country ||
         job.searchStats?.find((metric) => metric.id === row.search_id)?.country ||
         job.input.country,
