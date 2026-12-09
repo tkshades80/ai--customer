@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { WhatsAppStore } from '../server/whatsapp-store.mjs';
+import { metaAvailable } from '../server/whatsapp-inbox.mjs';
 import {
   startWhatsAppFixture,
   eventually,
@@ -1066,4 +1067,13 @@ test('管理员可删除未绑号码的 WhatsApp 项目，保留绑定项目和�
   } finally {
     db.close();
   }
+});
+
+test('Meta Webhook 验证令牌至少 9 位才视为已配置', () => {
+  const base = {
+    SOCIAL_WHATSAPP_APP_ID: '90001',
+    SOCIAL_WHATSAPP_APP_SECRET: 'fixture-secret',
+  };
+  assert.equal(metaAvailable({ ...base, SOCIAL_WHATSAPP_WEBHOOK_TOKEN: '123456789' }), true);
+  assert.equal(metaAvailable({ ...base, SOCIAL_WHATSAPP_WEBHOOK_TOKEN: '12345678' }), false);
 });

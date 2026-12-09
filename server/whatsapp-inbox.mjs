@@ -58,7 +58,7 @@ const handoffNotice = (number, question) =>
 export const metaAvailable = (env) =>
   graphId(env.SOCIAL_WHATSAPP_APP_ID) &&
   Boolean(env.SOCIAL_WHATSAPP_APP_SECRET) &&
-  (env.SOCIAL_WHATSAPP_WEBHOOK_TOKEN?.length ?? 0) >= 16 &&
+  (env.SOCIAL_WHATSAPP_WEBHOOK_TOKEN?.length ?? 0) > 8 &&
   validGraphVersion(env.SOCIAL_META_API_VERSION || 'v27.0');
 export const whatsappConfigured = (env) =>
   (env.SOCIAL_GATEWAY_TOKEN?.length ?? 0) >= 32 &&
