@@ -3,11 +3,27 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
-const repository = 'Johnx-w/AI-SDR';
+export function releaseRepository(value) {
+  assert(
+    typeof value === 'string' && /^[a-z\d][a-z\d-]*\/(?!\.{1,2}$)[a-z\d_.-]+$/i.test(value),
+    '发布仓库必须是 GitHub 的 OWNER/REPO',
+  );
+  return value;
+}
 
-export function appendReleaseRuntimes(run, runId, directory, archive, tarOptions = []) {
+export function appendReleaseRuntimes(run, repository, runId, directory, archive, tarOptions = []) {
   for (const name of ['docling-runtime', 'scrapling-runtime']) {
-    run('gh', ['run', 'download', String(runId), '-n', name, '-D', directory]);
+    run('gh', [
+      'run',
+      'download',
+      String(runId),
+      '-n',
+      name,
+      '-D',
+      directory,
+      '--repo',
+      repository,
+    ]);
     const runtime = join(directory, name + '.tar');
     if (process.platform === 'win32') run('tar', [...tarOptions, '-rf', archive, '@' + runtime]);
     else run('tar', ['-Af', archive, runtime]);
@@ -15,7 +31,13 @@ export function appendReleaseRuntimes(run, runId, directory, archive, tarOptions
   assert(statSync(archive).size < 512 * 1024 * 1024, '发布包必须小于 512 MiB');
 }
 
-export async function waitForCI(revision, request, { now = Date.now, wait = setTimeout } = {}) {
+export async function waitForCI(
+  repository,
+  revision,
+  request,
+  { now = Date.now, wait = setTimeout } = {},
+) {
+  const expectedRepository = releaseRepository(repository).toLowerCase();
   assert(/^[a-f0-9]{40}$/.test(revision), 'CI检查需要完整提交号');
   const deadline = now() + 20 * 60_000;
   while (now() < deadline) {
@@ -27,7 +49,7 @@ export async function waitForCI(revision, request, { now = Date.now, wait = setT
     if (run) {
       assert(
         run.head_sha === revision &&
-          run.head_repository?.full_name === repository &&
+          run.head_repository?.full_name?.toLowerCase() === expectedRepository &&
           run.path === '.github/workflows/ci.yml' &&
           run.event === 'push',
         'CI运行与目标提交、仓库或工作流不匹配',

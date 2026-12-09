@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateArchiveEntries } from './release-server.mjs';
-import { appendReleaseRuntimes, waitForCI } from './release-ci.mjs';
+import { appendReleaseRuntimes, releaseRepository, waitForCI } from './release-ci.mjs';
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const host = 'ai-sdr';
@@ -48,6 +48,12 @@ export async function release(args = process.argv.slice(2), run = runCommand) {
   );
   const branch = git('branch', '--show-current');
   assert(branch, '请先建立功能分支，不能从 detached HEAD 发布');
+  const origin = git('remote', 'get-url', '--push', 'origin');
+  const repository = releaseRepository(
+    /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+\/[^/]+?)\/?$/i
+      .exec(origin)?.[1]
+      .replace(/\.git$/i, ''),
+  );
   const revision = git('rev-parse', 'HEAD');
   assert(/^[a-f0-9]{40}$/.test(revision));
   validateArchiveEntries(
@@ -71,12 +77,12 @@ export async function release(args = process.argv.slice(2), run = runCommand) {
     assert.equal(git('rev-parse', 'HEAD'), revision, '检查期间分支已产生新提交，请重新发布');
     run('git', ['push', 'origin', `${revision}:refs/heads/${branch}`]);
     console.log(`等待 GitHub CI 通过：${revision}`);
-    const ci = await waitForCI(revision, (endpoint) =>
+    const ci = await waitForCI(repository, revision, (endpoint) =>
       JSON.parse(run('gh', ['api', '--hostname', 'github.com', endpoint], { capture: true })),
     );
     console.log(`CI 已通过：${ci.html_url}`);
     assert.equal(git('rev-parse', 'HEAD'), revision, '等待CI期间分支已产生新提交，请重新发布');
-    appendReleaseRuntimes(run, ci.id, temporary, archive, tarOptions);
+    appendReleaseRuntimes(run, repository, ci.id, temporary, archive, tarOptions);
     const upload = randomUUID() + '.tar';
     const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
     run('ssh', ['-o', 'BatchMode=yes', host, 'install -d -m 700 /srv/shadeflow/incoming']);

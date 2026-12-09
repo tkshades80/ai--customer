@@ -26,6 +26,7 @@ const base = 'http://127.0.0.1:14311';
 const dropIn = '/etc/systemd/system/shadeflow.service.d/release.conf';
 const dropInText = '[Service]\nWorkingDirectory=/srv/shadeflow/current\n';
 const maintenancePath = join(root, 'app', '.data', 'release-maintenance.json');
+const repositoryPath = join(root, 'ops', 'release-repository');
 const exec = (command, args, options = {}) =>
   execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
 
@@ -222,8 +223,23 @@ export async function withMaintenance({
   }
 }
 
-async function currentMain(revision) {
-  const response = await fetch('https://api.github.com/repos/Johnx-w/AI-SDR/git/ref/heads/main', {
+function allowedReleaseRepository() {
+  assert(existsSync(repositoryPath), '请先在服务器配置发布仓库：' + repositoryPath);
+  const file = lstatSync(repositoryPath);
+  assert(
+    file.isFile() && file.uid === 0 && (file.mode & 0o022) === 0,
+    '发布仓库配置必须是仅允许 root 写入的普通文件',
+  );
+  return readFileSync(repositoryPath, 'utf8').trim();
+}
+
+export async function currentMain(repository, revision, request = fetch) {
+  assert(
+    typeof repository === 'string' &&
+      /^[a-z\d][a-z\d-]*\/(?!\.{1,2}$)[a-z\d_.-]+$/i.test(repository),
+    '服务器发布仓库必须配置为 GitHub 的 OWNER/REPO',
+  );
+  const response = await request(`https://api.github.com/repos/${repository}/git/ref/heads/main`, {
     headers: { 'User-Agent': 'AI-SDR-CD', Accept: 'application/vnd.github+json' },
     signal: AbortSignal.timeout(10000),
   });
@@ -367,6 +383,10 @@ async function main([mode, revision, digest, upload]) {
     if (mode !== 'rollback') {
       assert(/^[a-f0-9]{40}$/.test(revision) && /^[a-f0-9]{64}$/.test(digest), '无效版本或校验值');
       assert(/^[a-f0-9-]+\.tar$/.test(upload), '无效上传文件名');
+      if (mode === 'deploy-cd' && !(await currentMain(allowedReleaseRepository(), revision))) {
+        console.log('跳过不匹配服务器发布仓库最新 main 的提交：' + revision);
+        return;
+      }
       const archive = join(root, 'incoming', upload);
       assert.equal(
         createHash('sha256').update(readFileSync(archive)).digest('hex'),
@@ -460,10 +480,6 @@ async function main([mode, revision, digest, upload]) {
         rmSync(maintenancePath);
       }
     } else {
-      if (mode === 'deploy-cd' && !(await currentMain(revision))) {
-        console.log('跳过已过时的main提交：' + revision);
-        return;
-      }
       state = await withMaintenance({
         enter: () =>
           writeFileSync(maintenancePath, JSON.stringify({ at: new Date().toISOString() }), {
@@ -473,8 +489,8 @@ async function main([mode, revision, digest, upload]) {
         leave: () => rmSync(maintenancePath),
         status: () => getJson('/api/v1/ops/maintenance'),
         deploy: async () => {
-          if (mode === 'deploy-cd' && !(await currentMain(revision)))
-            return { skipped: true, reason: 'main已更新' };
+          if (mode === 'deploy-cd' && !(await currentMain(allowedReleaseRepository(), revision)))
+            return { skipped: true, reason: '发布仓库或 main 已更新' };
           return activate();
         },
         verifyCurrent: () => verify(previous),

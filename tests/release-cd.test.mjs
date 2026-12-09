@@ -1,20 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { withMaintenance } from '../scripts/release-server.mjs';
+import { currentMain, withMaintenance } from '../scripts/release-server.mjs';
 import { deploymentCommand } from '../scripts/cd-gateway.mjs';
 import { cdRevision } from '../scripts/release-cd.mjs';
 
 test('CD仅接受本仓库main成功push的完整提交，部署密钥不接受任意SSH命令', () => {
   const revision = 'a'.repeat(40),
     digest = 'b'.repeat(64);
+  const repository = 'handover/ShadeFlow';
   const run = {
     head_sha: revision,
     head_branch: 'main',
     event: 'push',
     conclusion: 'success',
-    head_repository: { full_name: 'Johnx-w/AI-SDR' },
+    head_repository: { full_name: repository },
   };
-  assert.equal(cdRevision({ workflow_run: run }), revision);
+  assert.equal(cdRevision({ workflow_run: run }, repository), revision);
+  assert.throws(() => cdRevision({ workflow_run: run }));
   for (const change of [
     { head_branch: 'feature' },
     { event: 'pull_request' },
@@ -22,7 +24,7 @@ test('CD仅接受本仓库main成功push的完整提交，部署密钥不接受�
     { head_sha: 'main' },
     { head_repository: { full_name: 'fork/AI-SDR' } },
   ])
-    assert.throws(() => cdRevision({ workflow_run: { ...run, ...change } }));
+    assert.throws(() => cdRevision({ workflow_run: { ...run, ...change } }, repository));
   assert.deepEqual(deploymentCommand(`deploy ${revision} ${digest}`), { revision, digest });
   for (const command of [
     'sh',
@@ -31,6 +33,27 @@ test('CD仅接受本仓库main成功push的完整提交，部署密钥不接受�
     `deploy ${revision} ${digest}\nwhoami`,
   ])
     assert.throws(() => deploymentCommand(command));
+});
+
+test('服务器按配置核对目标仓库的 main，拒绝其他仓库的提交和无效配置', async () => {
+  const repos = new Map([
+    ['current/ShadeFlow', 'a'.repeat(40)],
+    ['handover/ShadeFlow', 'b'.repeat(40)],
+  ]);
+  const request = async (url) => {
+    const match = /^https:\/\/api\.github\.com\/repos\/(.+)\/git\/ref\/heads\/main$/.exec(url);
+    assert.ok(match && repos.has(match[1]));
+    return { ok: true, json: async () => ({ object: { sha: repos.get(match[1]) } }) };
+  };
+  for (const [repository, sha] of repos) {
+    assert.equal(await currentMain(repository, sha, request), true);
+    const other = [...repos.values()].find((value) => value !== sha);
+    assert.equal(await currentMain(repository, other, request), false);
+  }
+  await assert.rejects(
+    currentMain('owner/..', 'a'.repeat(40), () => assert.fail()),
+    /OWNER\/REPO/,
+  );
 });
 
 const state = (count) => ({

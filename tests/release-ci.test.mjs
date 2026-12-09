@@ -6,16 +6,17 @@ import { release } from '../scripts/release.mjs';
 import { waitForCI } from '../scripts/release-ci.mjs';
 
 const revision = 'a'.repeat(40);
+const repository = 'handover/ShadeFlow';
 const ciRun = {
   id: 42,
   run_attempt: 2,
   path: '.github/workflows/ci.yml',
   event: 'push',
   head_sha: revision,
-  head_repository: { full_name: 'Johnx-w/AI-SDR' },
+  head_repository: { full_name: repository },
   status: 'completed',
   conclusion: 'success',
-  html_url: 'https://github.com/Johnx-w/AI-SDR/actions/runs/42',
+  html_url: `https://github.com/${repository}/actions/runs/42`,
 };
 const ciJobs = {
   jobs: ['checks', 'release'].map((name) => ({ name, status: 'completed', conclusion: 'success' })),
@@ -36,6 +37,7 @@ function commands(t, conclusion = 'success') {
       if (args[0] === 'branch') return 'codex/test-release';
       if (args[0] === 'rev-parse') return revision;
       if (args[0] === 'ls-tree') return 'server/index.mjs';
+      if (args[0] === 'remote') return `git@github.com:${repository}.git`;
     }
     if (command === 'tar' && args.includes('-xf')) {
       const source = args[args.indexOf('-C') + 1];
@@ -46,6 +48,7 @@ function commands(t, conclusion = 'success') {
     if (command === 'gh' && args[0] === 'run' && args[1] === 'download') return '';
     if (command === 'gh') {
       const endpoint = args.at(-1);
+      assert.ok(endpoint.startsWith(`repos/${repository}/`));
       if (endpoint.includes('/actions/workflows/ci.yml/runs?'))
         return JSON.stringify({ workflow_runs: [{ ...ciRun, conclusion }] });
       if (endpoint.endsWith('/actions/runs/42/attempts/2/jobs?per_page=100'))
@@ -92,6 +95,7 @@ test('部署的提交必须与两个成功CI作业对应的提交一致，先检
       ['42', 'scrapling-runtime'],
     ],
   );
+  assert.ok(downloads.every((call) => call.args.slice(-2).join(' ') === `--repo ${repository}`));
   const deploy = h.calls.find(
     (call) => call.command === 'ssh' && call.args.at(-1).includes(' - deploy '),
   );
@@ -137,7 +141,7 @@ for (const failure of ['查询失败', '无效JSON']) {
 
 test('只能放行同一提交最新一次push运行的两个必需作业', async () => {
   const requests = [];
-  const result = await waitForCI(revision, (endpoint) => {
+  const result = await waitForCI(repository, revision, (endpoint) => {
     requests.push(endpoint);
     return endpoint.includes('/workflows/') ? { workflow_runs: [ciRun] } : ciJobs;
   });
@@ -157,7 +161,7 @@ for (const [name, change] of [
 ]) {
   test(`不能用${name}的运行放行，也不能退回更旧的成功运行`, async () => {
     await assert.rejects(
-      waitForCI(revision, () => ({
+      waitForCI(repository, revision, () => ({
         workflow_runs: [
           { ...ciRun, ...change },
           { ...ciRun, id: 41 },
@@ -175,7 +179,7 @@ for (const [name, jobs] of [
 ]) {
   test(`整体成功但${name}时仍拒绝发布`, async () => {
     await assert.rejects(
-      waitForCI(revision, (endpoint) =>
+      waitForCI(repository, revision, (endpoint) =>
         endpoint.includes('/workflows/') ? { workflow_runs: [ciRun] } : { jobs },
       ),
     );
@@ -187,6 +191,7 @@ test('CI尚未创建或仍在执行时等待，成功后才放行', async () => 
   let time = 0;
   const responses = [[], [{ ...ciRun, status: 'in_progress', conclusion: null }], [ciRun]];
   await waitForCI(
+    repository,
     revision,
     (endpoint) =>
       endpoint.includes('/workflows/') ? { workflow_runs: responses[polls++] } : ciJobs,
@@ -205,7 +210,7 @@ for (const runs of [[], [{ ...ciRun, status: 'queued', conclusion: null }]]) {
   test(`CI${runs.length ? '一直排队' : '一直未创建'}，20分钟超时后拒绝发布`, async () => {
     let time = 0;
     await assert.rejects(
-      waitForCI(revision, () => ({ workflow_runs: runs }), {
+      waitForCI(repository, revision, () => ({ workflow_runs: runs }), {
         now: () => time,
         wait: async (duration) => {
           time += duration;
@@ -220,6 +225,7 @@ for (const runs of [[], [{ ...ciRun, status: 'queued', conclusion: null }]]) {
 test('GitHub查询报错直接失败，不继续轮询', async () => {
   await assert.rejects(
     waitForCI(
+      repository,
       revision,
       () => {
         throw new Error('GitHub unavailable');

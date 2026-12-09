@@ -237,6 +237,15 @@ GitHub 使用 `production` environment，全天发布不配置人工审批。仓
 
 发布结果及回退日志在 GitHub Actions 查看，原云端运维告警继续。只上传不上线使用功能分支；暂停自动上线时将 `CD_ENABLED` 设为 `false`。在线备份及运维定时器保持现行配置。
 
+### 更换生产发布仓库
+
+自动发布用 Actions 提供的 `GITHUB_REPOSITORY` 查询 CI、下载发布产物并核对该仓库的 `main`。手工备用入口用本地 `origin` 的 HTTPS 或 SSH 推送地址确定查询哪个 GitHub 仓库。服务器独立读取 `/srv/shadeflow/ops/release-repository`，内容为一行 `OWNER/REPO`，由 root 持有并禁止组或其他用户写入。服务器仍只接受目标仓库当前的 `main` 提交。当前服务器校验使用 GitHub 公共 API，目标仓库须可公开读取。
+
+1. 在现有仓库首次采用此配置前，管理员先将当前生产仓库的 `OWNER/REPO` 写入上述文件，再将经过验证的 `scripts/release-server.mjs` 安装到 `/srv/shadeflow/ops/release-server.mjs`，保留上一份并核对 SHA256。待新脚本和配置均就位，再合并 GitHub 侧的变更。
+2. 接手人 fork 或接管仓库，在目标仓库启用 Actions、配置主线检查及 `production` 环境，在启用 CD 前先跑通目标仓库的 CI。
+3. 在目标仓库配置新的专用 `CD_SSH_KEY`，以及 `CD_SSH_HOST` 和核验过的 `CD_KNOWN_HOSTS`。切换时先停用原仓库的 CD 并确认没有运行中的部署，再替换服务器上的部署专用公钥，沿用原有限制命令及主机校验。由 root 原子替换 `release-repository` 的内容为接手仓库。
+4. 在接手仓库设置 `CD_ENABLED=true`，触发当前 `main` 的 push CI 或重新运行该提交的 push CI，让 CD 核对同一 SHA 后发布。核对 GitHub 部署记录、阿里云实际运行版本和生产页面。需要撤回切换时，先停用目标仓库 CD，按同一流程恢复原仓库配置和部署认证。
+
 ### 手工备用入口
 
 当前发布目标为 SSH 别名 `ai-sdr` 对应的 Linux 服务器，由 `shadeflow.service` 以 `shadeflow` 用户运行，内部端口为 14311。发布电脑需有 Node.js 24.5+、Git、OpenSSH、tar、已登录的 GitHub CLI（`gh auth login`），以及 GitHub 推送和 Actions 读取权限；SSH 别名需指定发布密钥和已核对的服务器主机密钥。
@@ -254,7 +263,7 @@ npm run release:rollback
 
 历史文档保留在 GitHub，不进入云端应用发布包。发布脚本使用 `git archive`，根 `.gitattributes` 通过 `export-ignore` 排除 `docs/archive/**`；现行文档和运行代码读取的模板继续保留。不删除服务器既有版本、归档或备份；仅推送功能分支时不会更改云端文件。
 
-所有分支的推送都会触发 `.github/workflows/ci.yml`。发布脚本只认可 `Johnx-w/AI-SDR` 中同一完整提交号最新一次 `push` 运行：整体成功，且该次运行当前尝试的 `checks`（Windows 格式、测试、构建）和 `release`（Linux 发布测试）两个作业都完成并成功后，才上传和部署该提交。PR 检查、其他提交或更早的成功运行不能代替；缺少或跳过必需作业、失败、取消、查询错误都停止发布。CI 尚未创建或未完成时每 10 秒查询一次，最多等待 20 分钟；等待期间本地 HEAD 变化也会停止。CI 或服务器发布失败时，已经推送的提交仍保留在 GitHub，命令以失败退出，可排除问题后重试。
+所有分支的推送都会触发 `.github/workflows/ci.yml`。发布脚本只认可目标仓库中同一完整提交号最新一次 `push` 运行：整体成功，且该次运行当前尝试的 `checks`（Windows 格式、测试、构建）和 `release`（Linux 发布测试）两个作业都完成并成功后，才上传和部署该提交。PR 检查、其他提交或更早的成功运行不能代替；缺少或跳过必需作业、失败、取消、查询错误都停止发布。CI 尚未创建或未完成时每 10 秒查询一次，最多等待 20 分钟；等待期间本地 HEAD 变化也会停止。CI 或服务器发布失败时，已经推送的提交仍保留在 GitHub，命令以失败退出，可排除问题后重试。
 
 门禁覆盖 `npm run release` 的新版本部署；`release:check` 保持只读，`release:rollback` 保留恢复上一代码版本的行为，不重新等待 CI。
 
