@@ -215,6 +215,8 @@ Node.js 后端仅监听 127.0.0.1，API 保留本机来源及跨站请求限制�
 
 ### 自动 CD
 
+CI 可通过 Actions 的 Run workflow 手动运行，用于诊断构建或测试。生产发布要求同一提交由 main 推送触发的 CI 成功。
+
 入口为 `.github/workflows/cd.yml`、`scripts/release-cd.mjs` 和服务器固定安装的 `scripts/cd-gateway.mjs`／`scripts/release-server.mjs`。实际启用状态须核对 GitHub 仓库变量 `CD_ENABLED=true`、三个 Actions secrets、服务器固定入口及运行版本，不能从文件存在推断已上线。
 
 main push 的 CI 完成后触发 CD：要求同一完整 SHA 最新一次 push CI 整体成功，当前 attempt 的 Windows `checks` 和 Linux `release` 都成功。CD 按该 SHA 检出并构建，使用 `git archive` 打包，排除历史归档、数据和环境配置。PR、功能分支、失败或缺失作业均不能部署。工作流串行执行，不取消进行中的发布；客户端打包前、服务器进入维护前及实际切换前核对最新 main，过时提交跳过，已经开始切换的发布继续完成。
